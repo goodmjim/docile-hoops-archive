@@ -578,7 +578,7 @@ const MANAGERS = {
 };
 
 // Sleeper username aliases -> canonical MANAGERS key. Resolve at user-fetch time.
-const USERNAME_ALIASES = { GelEBeans:'CarlCanary', Rehoboam:'KennethGoulet' }; // Jared used GelEBeans only in 2020; Rehoboam folds under Declan
+const USERNAME_ALIASES = { GelEBeans:'CarlCanary', Jblynn1:'CarlCanary', Rehoboam:'KennethGoulet' }; // Jared used GelEBeans only in 2020; Rehoboam folds under Declan
 
 // Team name eras per manager. Each entry's years[] are the season-start years that name was active.
 const TEAM_NAMES = {
@@ -652,7 +652,75 @@ const INDIVIDUAL_AWARDS = {
    - POTW = highest score among the week's POTGs; ties at that top score are SHARED (no winner-team preference at this level).
    - Regular season only — matchupsByWeek only ever contains regular-season weeks (see loadSeasonScoring).
    ============================================================ */
-// A week is PROVISIONAL while its season is in progress and Sleeper hasn't moved past it
+/* ============================================================
+   MANUAL SCORES (hand-verified from the Sleeper app)
+   Sleeper's API doesn't support basketball lock-ins, so for the in-progress season the
+   API's per-player scores and team totals can be wrong. manual-scores.json (repo root)
+   holds verified lineups per week: { "2026": { "1": { "<managerKey>": {total, starters:[{slot,name,pts}], note?}, "_verified": true } } }.
+   Any week present there overrides Sleeper's numbers; its team `total` is authoritative.
+   ============================================================ */
+async function loadManualScores(){
+  try{
+    const res = await fetch('manual-scores.json', {cache:'no-store'});
+    if(!res.ok) return {};
+    const data = await res.json();
+    return data && typeof data === 'object' ? data : {};
+  }catch(e){ return {}; }
+}
+
+function manualNameKey(name){
+  const toks = String(name||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase()
+    .replace(/[.'\u2019]/g,'').replace(/-/g,' ').split(/\s+/).filter(Boolean)
+    .filter(t => !['jr','sr','ii','iii','iv'].includes(t));
+  if(toks.length < 2) return null;
+  return {initial: toks[0][0], rest: toks.slice(1).join(' ')};
+}
+
+function resolveManualPlayer(name, candidateIds){
+  const want = manualNameKey(name);
+  if(!want) return null;
+  const matches = ids => ids.filter(pid => {
+    const meta = DB.playerMeta[pid]; if(!meta || !meta.name) return false;
+    const k = manualNameKey(meta.name);
+    return k && k.initial === want.initial && k.rest === want.rest;
+  });
+  let m = matches(candidateIds);
+  if(m.length === 1) return m[0];
+  if(m.length > 1) return null; // ambiguous within one roster: needs a human
+  m = matches(Object.keys(DB.playerMeta));
+  return m.length === 1 ? m[0] : null;
+}
+
+// Overwrites Sleeper's entries for (year, week) with the verified lineups, in place.
+function applyManualScores(year, week, mu){
+  const wk = DB.manualScores && DB.manualScores[year] && DB.manualScores[year][week];
+  const season = DB.seasons[year];
+  if(!wk || !season) return;
+  mu.forEach(entry => {
+    const key = season.rosterIdToManagerKey[entry.roster_id];
+    const data = key && wk[key];
+    if(!data || !Array.isArray(data.starters)) return;
+    const candidates = [...new Set([...(entry.players||[]), ...(entry.starters||[])])];
+    const pids = [], pts = [];
+    let ok = true;
+    data.starters.forEach(st => {
+      const pid = resolveManualPlayer(st.name, candidates);
+      if(!pid){ ok = false; console.warn(`[Archive] manual-scores: could not match "${st.name}" for ${key} ${seasonLabel(year)} Wk ${week}`); return; }
+      pids.push(pid); pts.push(st.pts);
+    });
+    entry.custom_points = data.total;
+    entry.points = data.total;
+    entry._manual = true;
+    entry._manualNote = data.note || null;
+    if(!ok) return; // keep Sleeper's lineup, but the verified team total still applies
+    entry.starters = pids;
+    entry.starters_points = pts;
+    entry.players_points = {...(entry.players_points||{})};
+    pids.forEach((pid,i) => { entry.players_points[pid] = pts[i]; });
+  });
+}
+
+// A week is PROVISIONAL (shown as UNVERIFIED) while its season is in progress and it isn't in manual-scores.json
 // (league.settings.leg = Sleeper's current week). Sleeper's matchups API can report a
 // different game than the one a manager locked in until a week settles, so provisional
 // weeks are shown with a label and kept out of POTG/POTW.
@@ -660,11 +728,11 @@ function isProvisionalWeek(year, week){
   if(Number(year) < CURRENT_SEASON) return false;
   const season = DB.seasons[year];
   if(!season) return false;
-  const loaded = Object.keys(season.matchupsByWeek||{}).map(Number);
-  if(!loaded.length) return false;
-  const leg = Number(season.league && season.league.settings && season.league.settings.leg);
-  const current = leg >= 1 ? leg : Math.max(...loaded);
-  return Number(week) >= current;
+  // Verified manual weeks are final; everything else in the in-progress season is
+  // unverified because Sleeper's API can't be trusted for basketball lock-ins.
+  const ms = DB.manualScores && DB.manualScores[year];
+  if(ms && ms[week] && ms[week]._verified) return false;
+  return true;
 }
 
 function getProvisionalWeeks(){
@@ -675,10 +743,15 @@ function getProvisionalWeeks(){
 function provisionalNoticeHTML(){
   const pw = getProvisionalWeeks();
   if(!pw.length) return '';
-  const label = pw.map(w => `${seasonLabel(w.year)} Week ${w.week}`).join(', ');
+  const byYear = {};
+  pw.forEach(w => { (byYear[w.year] = byYear[w.year] || []).push(w.week); });
+  const label = Object.entries(byYear).map(([y, ws]) => {
+    ws.sort((a,b)=>a-b);
+    return `${seasonLabel(Number(y))} ${ws.length > 1 ? `Weeks ${ws[0]}\u2013${ws[ws.length-1]}` : `Week ${ws[0]}`}`;
+  }).join(', ');
   return `<div style="display:flex;gap:8px;align-items:flex-start;margin-bottom:14px;padding:9px 12px;border-radius:var(--radius-md);border:1px solid var(--border);background:var(--bg-hover);color:var(--text-dim);font-size:12px;line-height:1.45;">
     <i class="ti ti-clock-exclamation" style="color:var(--accent);font-size:15px;margin-top:1px;"></i>
-    <div><b style="color:var(--text);">${label} is provisional.</b>${DB.liveFetchedAt ? ` <span style="color:var(--text-faint);">(data fetched ${DB.liveFetchedAt.toLocaleTimeString([], {hour:'numeric', minute:'2-digit'})})</span>` : ''} Sleeper can report a different game than the one locked in until the week settles, so some scores and team totals may be off. POTG/POTW wait until the week is final.</div>
+    <div><b style="color:var(--text);">${label} is unverified.</b>${DB.liveFetchedAt ? ` <span style="color:var(--text-faint);">(data fetched ${DB.liveFetchedAt.toLocaleTimeString([], {hour:'numeric', minute:'2-digit'})})</span>` : ''} Sleeper's API doesn't support basketball lock-ins yet, so scores and team totals for these weeks may be off. Weeks are corrected from the Sleeper app as they're verified; POTG/POTW wait until then.</div>
   </div>`;
 }
 
@@ -1559,6 +1632,9 @@ async function loadSeasonScoring(year){
       : Promise.resolve(weeks.map(w => ({w, s:{}})))
   ]);
 
+  // Verified lineups (manual-scores.json) override Sleeper's numbers for the weeks they cover.
+  matchupResults.forEach(({w,mu}) => applyManualScores(year, w, mu));
+
   // In-progress season: Sleeper pre-populates future weeks with zeroed matchups. Keep only
   // weeks where somebody has actually scored, so unplayed weeks never show as 0-point games.
   let playedMatchups = matchupResults;
@@ -1755,6 +1831,7 @@ const DB = {
   myManagerKey: null,            // resolved MANAGERS key, or null if unrecognized / guest mode
   seasons: {},                   // DB.seasons[year] = { league, rosters, users, teams, matchupsByWeek, playoffWeekStart }
   allStarters: [],               // FLAT array (mirrors football archive): {pid, week, year, points, teamRosterId, teamName, managerKey}
+  manualScores: {},              // hand-verified lineups from manual-scores.json (see loadManualScores)
   playerMeta: {},                // DB.playerMeta[pid] = { name, teamAbbr, positionsBySeasonYear:{year:[...]}, ... }
   draftPicks: {},                // DB.draftPicks[year] = [ picks... ]
   startupDraftPicks: [],         // 2020 startup draft picks
@@ -2249,7 +2326,7 @@ function onRecapYearChange(){
   const season = DB.seasons[yr];
   if(!season) return;
   const weeks = Object.keys(season.matchupsByWeek).map(Number).sort((a,b)=>a-b);
-  wkSel.innerHTML = `<option value="">Week\u2026</option>` + weeks.map(w => `<option value="${w}">Week ${w}${isProvisionalWeek(yr,w) ? ' (provisional)' : ''}</option>`).join('');
+  wkSel.innerHTML = `<option value="">Week\u2026</option>` + weeks.map(w => `<option value="${w}">Week ${w}${isProvisionalWeek(yr,w) ? ' (unverified)' : ''}</option>`).join('');
   document.getElementById('recap-card').innerHTML = `<div class="empty-state"><i class="ti ti-notebook"></i>Select a week above.</div>`;
 }
 
@@ -3061,7 +3138,7 @@ function renderPlayersPanel(){
   const loadedWeeks = getLoadedWeeks();
   const curWeek = DB.selectedPlayersWeek || 'latest';
   weekSel.innerHTML = `<option value="latest">Latest week${loadedWeeks.length ? ` (${seasonLabel(loadedWeeks[0].year)} Wk ${loadedWeeks[0].week})` : ''}</option>` +
-    loadedWeeks.map(w => `<option value="${w.year}-${w.week}">${seasonLabel(w.year)} \u00b7 Week ${w.week}${isProvisionalWeek(w.year,w.week) ? ' (provisional)' : ''}</option>`).join('');
+    loadedWeeks.map(w => `<option value="${w.year}-${w.week}">${seasonLabel(w.year)} \u00b7 Week ${w.week}${isProvisionalWeek(w.year,w.week) ? ' (unverified)' : ''}</option>`).join('');
   weekSel.value = curWeek;
   if(weekSel.value !== curWeek) weekSel.value = 'latest';
   weekSel.addEventListener('change', () => {
@@ -3625,7 +3702,7 @@ function renderMatchupsGrid(){
   grid.innerHTML = cards.slice(0,150).map(c => {
     const aWin = c.sa >= c.sb;
     return `<div class="card" style="cursor:pointer;" title="Click for lineup breakdown" onclick="openLineupModal(${c.year},${c.week},${c.ra},${c.rb})">
-      <div style="color:var(--text-faint);font-size:11px;margin-bottom:8px;">${seasonLabel(c.year)} \u00b7 Week ${c.week}${isProvisionalWeek(c.year,c.week) ? ' <span style="color:var(--accent);font-weight:700;margin-left:4px;" title="Sleeper may not yet reflect locked-in games">PROVISIONAL</span>' : ''}</div>
+      <div style="color:var(--text-faint);font-size:11px;margin-bottom:8px;">${seasonLabel(c.year)} \u00b7 Week ${c.week}${isProvisionalWeek(c.year,c.week) ? ' <span style="color:var(--accent);font-weight:700;margin-left:4px;" title="Sleeper may not yet reflect locked-in games">UNVERIFIED</span>' : ''}</div>
       <div style="display:flex;justify-content:space-between;align-items:center;">
         <div style="${aWin?'font-weight:700;':''}">
           <div style="font-size:12.5px;">${(getManager(c.ka)||{}).name||c.ka}</div>
@@ -4959,7 +5036,7 @@ function openLineupModal(year, week, ra, rb){
     return `<div style="flex:1;min-width:260px;">
       <h4 style="margin-bottom:6px;">${name} <span style="font-family:var(--font-mono);">${getTeamComputedTotal(e).toFixed(1)}</span></h4>
       <table class="data-table" style="font-size:12px;"><thead><tr><th>Starter</th><th style="text-align:right;">players_pts</th><th style="text-align:right;">starters_pts</th></tr></thead><tbody>${rows}</tbody></table>
-      <div style="color:var(--text-faint);font-size:11px;margin-top:6px;">Sleeper <code>points</code>: ${e.points ?? '\u2014'} \u00b7 <code>custom_points</code>: ${e.custom_points ?? 'null'}</div>
+      <div style="color:var(--text-faint);font-size:11px;margin-top:6px;">${e._manual ? '<b style="color:var(--good);">Verified from the Sleeper app</b>' : `Sleeper <code>points</code>: ${e.points ?? '\u2014'} \u00b7 <code>custom_points</code>: ${e.custom_points ?? 'null'}`}</div>${e._manualNote ? `<div style="color:var(--text-faint);font-size:11px;margin-top:4px;">${e._manualNote}</div>` : ''}
     </div>`;
   };
   content.innerHTML = `
@@ -5187,6 +5264,7 @@ async function startArchiveLoad(guest=false){
 // progress back to the sign-in screen. onProgress(pct, message) fires at each major step.
 async function loadAllData(onProgress = () => {}){
   onProgress(10, 'Loading season data…');
+  DB.manualScores = await loadManualScores();
   await loadAllSeasons();
 
   const allYears = Object.keys(LEAGUE_IDS).map(Number).sort((a,b)=>a-b);
