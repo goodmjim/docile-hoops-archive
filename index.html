@@ -676,7 +676,10 @@ function manualNameKey(name){
   return {initial: toks[0][0], rest: toks.slice(1).join(' ')};
 }
 
-function resolveManualPlayer(name, candidateIds){
+// Tiered match: try the narrowest candidate set first (the API's own starters for that
+// team/week), then the whole roster, then every known player. First tier with exactly one
+// match wins; a tier with several matches is treated as ambiguous and skipped.
+function resolveManualPlayer(name, tiers){
   const want = manualNameKey(name);
   if(!want) return null;
   const matches = ids => ids.filter(pid => {
@@ -684,11 +687,13 @@ function resolveManualPlayer(name, candidateIds){
     const k = manualNameKey(meta.name);
     return k && k.initial === want.initial && k.rest === want.rest;
   });
-  let m = matches(candidateIds);
-  if(m.length === 1) return m[0];
-  if(m.length > 1) return null; // ambiguous within one roster: needs a human
-  m = matches(Object.keys(DB.playerMeta));
-  return m.length === 1 ? m[0] : null;
+  if(!Array.isArray(tiers[0])) tiers = [tiers];
+  for(const ids of tiers){
+    const m = matches(ids);
+    if(m.length === 1) return m[0];
+  }
+  const all = matches(Object.keys(DB.playerMeta));
+  return all.length === 1 ? all[0] : null;
 }
 
 // Overwrites Sleeper's entries for (year, week) with the verified lineups, in place.
@@ -700,19 +705,20 @@ function applyManualScores(year, week, mu){
     const key = season.rosterIdToManagerKey[entry.roster_id];
     const data = key && wk[key];
     if(!data || !Array.isArray(data.starters)) return;
-    const candidates = [...new Set([...(entry.players||[]), ...(entry.starters||[])])];
+    const tiers = [entry.starters || [], entry.players || []];
     const pids = [], pts = [];
     let ok = true;
+    const unmatched = [];
     data.starters.forEach(st => {
-      const pid = resolveManualPlayer(st.name, candidates);
-      if(!pid){ ok = false; console.warn(`[Archive] manual-scores: could not match "${st.name}" for ${key} ${seasonLabel(year)} Wk ${week}`); return; }
+      const pid = resolveManualPlayer(st.name, tiers);
+      if(!pid){ ok = false; unmatched.push(st.name); console.warn(`[Archive] manual-scores: could not match "${st.name}" for ${key} ${seasonLabel(year)} Wk ${week}`); return; }
       pids.push(pid); pts.push(st.pts);
     });
     entry.custom_points = data.total;
     entry.points = data.total;
     entry._manual = true;
     entry._manualNote = data.note || null;
-    if(!ok) return; // keep Sleeper's lineup, but the verified team total still applies
+    if(!ok){ entry._manualNote = `Could not match: ${unmatched.join(', ')} \u2014 player scores shown are Sleeper's; team total is verified.` + (data.note ? ' ' + data.note : ''); return; } // keep Sleeper's lineup, but the verified team total still applies
     entry.starters = pids;
     entry.starters_points = pts;
     entry.players_points = {...(entry.players_points||{})};
