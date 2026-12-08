@@ -1537,6 +1537,8 @@ const NAV_GROUPS = [
       {key:'potg',          label:'POTG',            icon:'ti-flame',          desc:'Player of the Game and Player of the Week, regular season only.', ready:true},
       {key:'projections',   label:'Projections',     icon:'ti-target',         desc:'Weekly projected points, where Sleeper provides them.', ready:true},
       {key:'playoffs',      label:'Playoffs',        icon:'ti-tournament',     desc:'Every playoff matchup by year, and all-time playoff standings.', ready:true},
+      {key:'formations',   label:'Formations',      icon:'ti-layout-grid',    desc:'Which starting formations the Fellowship uses, how they score, and how the UT slots are used.', ready:true},
+      {key:'positionscoring', label:'Position Scoring', icon:'ti-table',      desc:'Where each team\u2019s points come from, by position, as a league heatmap.', ready:true},
       {key:'matchups',      label:'Matchups',        icon:'ti-calendar-event', desc:'Every matchup in Fellowship history, regular season and playoffs.', ready:true}
     ]
   }
@@ -1716,8 +1718,9 @@ async function loadSeasonScoring(year){
       const managerKey = season.rosterIdToManagerKey[entry.roster_id];
       const team = season.teams.find(t => t.rosterId === entry.roster_id);
       const matchupPts = entry.players_points || {};
-      (entry.starters || []).forEach(pid => {
-        if(!pid || pid === '0') return;
+      const slotList = slotsFor(season).map(normSlot);
+      (entry.starters || []).forEach((pid, slotIdx) => {
+        if(!pid || pid === '0') return; // empty slot: skip, but slotIdx keeps later slots labelled correctly
         let points = null;
         if(matchupPts[pid] !== undefined){
           points = matchupPts[pid];
@@ -1743,7 +1746,8 @@ async function loadSeasonScoring(year){
           points, projected,
           teamRosterId: entry.roster_id,
           teamName: team ? team.name : 'Unknown',
-          managerKey
+          managerKey,
+          slot: slotList[slotIdx] || null
         });
       });
     });
@@ -1980,6 +1984,457 @@ function renderYearChips(containerId, onSelect, selectedYear){
 // Maps a page key to its render function. Only pages marked ready:true in NAV_GROUPS
 // need an entry here — not-ready pages already show a static "coming soon" placeholder
 // baked into their panel by renderContentShell(), so there's nothing to dispatch to.
+/* ============================================================
+   FORMATIONS + POSITION SCORING  (ported from the football archive)
+   Read-only analytics over data already loaded. Every start carries `slot`
+   (league.roster_positions[i] for starters[i]); backfillSlots() fills it for
+   snapshot data that predates the field. Position of a player = FIRST listed
+   Sleeper position (primary). G / F / UTIL are slots, never positions.
+   ============================================================ */
+const FM_POS = ['PG','SG','SF','PF','C'];
+const DEFAULT_SLOTS = ['PG','SG','G','SF','PF','F','C','UTIL','UTIL','UTIL'];
+// Era buttons: [{label:'Rule change name', years:[2020,2021,2022]}]. Empty = no era buttons shown.
+const ERAS = [];
+// One "Include <manager>" checkbox per key listed here (unchecking removes that manager from tables and league averages).
+const EXCLUDABLE_MANAGERS = [];
+const FILT = { years:new Set(), mode:'reg', excluded:new Set() }; // shared by both pages; empty years = all seasons
+let FILT_RERENDER = null;
+const FM = { minSample:5, sortCol:'n', sortDir:-1, mgr:null, top:'6' };
+const PS = { metric:'pg', utMode:'own', drill:null };
+
+function normSlot(s){
+  if(!s) return null;
+  const u = String(s).toUpperCase();
+  return (u === 'UTIL' || u === 'UT' || u === 'FLEX') ? 'UTIL' : u;
+}
+// Starter slots of a league = the leading roster_positions before BN / IR / TAXI.
+function slotsFor(season){
+  const rp = season && season.league && season.league.roster_positions;
+  if(rp && rp.length){
+    const out = [];
+    for(const x of rp){ if(['BN','IR','TAXI'].includes(String(x).toUpperCase())) break; out.push(x); }
+    if(out.length) return out;
+  }
+  return DEFAULT_SLOTS;
+}
+
+// Fills `slot` on any start that lacks it (old snapshots), and checks the live league's
+// slot layout against the screenshot-verified one for the current season.
+function backfillSlots(){
+  Object.keys(DB.seasons).forEach(y => {
+    const season = DB.seasons[y];
+    const slots = slotsFor(season).map(normSlot);
+    if(Number(y) >= CURRENT_SEASON && season.league && season.league.roster_positions){
+      const want = DEFAULT_SLOTS.map(normSlot).join(','), have = slots.join(',');
+      if(have !== want) reportIssue('warning', `${seasonLabel(Number(y))}: Sleeper's roster_positions starter slots are ${have}, but the Sleeper app lineups show ${want}. Slot analytics (UT, G, F) assume Sleeper's order.`);
+    }
+    const idx = new Map();
+    Object.keys(season.matchupsByWeek || {}).forEach(w => (season.matchupsByWeek[w] || []).forEach(e => idx.set(`${w}|${e.roster_id}`, e.starters || [])));
+    DB.allStarters.forEach(s => {
+      if(s.year !== Number(y) || s.slot) return;
+      const arr = idx.get(`${s.week}|${s.teamRosterId}`);
+      if(!arr) return;
+      const i = arr.indexOf(s.pid);
+      if(i >= 0 && slots[i]) s.slot = slots[i];
+    });
+  });
+}
+
+const _posMemo = new Map();
+function posOf(s){
+  const k = s.pid + '|' + s.year;
+  if(_posMemo.has(k)) return _posMemo.get(k);
+  const p = (getPlayerPositions(s.pid, s.year) || [])[0] || null;
+  _posMemo.set(k, p);
+  return p;
+}
+function slotOf(s){ return normSlot(s.slot); }
+function mgrName(k){ return (getManager(k) || {}).name || k; }
+function fmOrd(n){ const v = n % 100; return n + ((v >= 11 && v <= 13) ? 'th' : ({1:'st',2:'nd',3:'rd'}[n % 10] || 'th')); }
+
+// Playoff starters live in their own store and only exist when the mode asks for them.
+// Only real bracket games count (byes, eliminated teams and placement games never get in).
+let _poCache = null, _poKey = null;
+const _poResult = new Map();
+function getPlayoffStarters(){
+  const key = Object.keys(DB.playoffMatchupsByWeek).map(y => y + ':' + Object.keys(DB.playoffMatchupsByWeek[y] || {}).length + ':' + ((DB.playoffBrackets[y] || []).length)).join('|');
+  if(_poCache && _poKey === key) return _poCache;
+  const out = []; _poResult.clear();
+  Object.keys(DB.playoffMatchupsByWeek).forEach(y => {
+    const year = Number(y), season = DB.seasons[year];
+    if(!season || !season.playoffWeekStart) return;
+    const bracket = DB.playoffBrackets[year] || [];
+    const slots = slotsFor(season).map(normSlot);
+    const weeks = DB.playoffMatchupsByWeek[year] || {};
+    Object.keys(weeks).forEach(w => {
+      const week = Number(w), r = week - season.playoffWeekStart + 1;
+      const playing = new Set();
+      bracket.filter(b => b.r === r && b.t1 != null && b.t2 != null).forEach(b => {
+        playing.add(String(b.t1)); playing.add(String(b.t2));
+        if(b.w != null){ _poResult.set(`${year}|${week}|${b.t1}`, String(b.w) === String(b.t1) ? 'W' : 'L'); _poResult.set(`${year}|${week}|${b.t2}`, String(b.w) === String(b.t2) ? 'W' : 'L'); }
+      });
+      (weeks[w] || []).forEach(entry => {
+        if(!playing.has(String(entry.roster_id))) return;
+        const ppts = entry.players_points || {};
+        (entry.starters || []).forEach((pid, i) => {
+          if(!pid || pid === '0') return;
+          out.push({pid, week, year, points: ppts[pid] !== undefined ? ppts[pid] : null, teamRosterId: entry.roster_id,
+            managerKey: season.rosterIdToManagerKey[entry.roster_id], slot: slots[i] || null, playoff: true});
+        });
+      });
+    });
+  });
+  _poCache = out; _poKey = key;
+  return out;
+}
+
+// Team result per season: pair the two rosters sharing a matchup_id and compare points.
+// 0-0 weeks are "not played" (null). Cached per season object.
+const _resCache = new WeakMap();
+function regResultMap(season){
+  const mb = season.matchupsByWeek || {};
+  const hit = _resCache.get(season);
+  if(hit && hit.mb === mb && hit.n === Object.keys(mb).length) return hit.map;
+  const map = new Map();
+  Object.keys(mb).forEach(w => {
+    const byId = {};
+    (mb[w] || []).forEach(e => { if(e.matchup_id != null) (byId[e.matchup_id] = byId[e.matchup_id] || []).push(e); });
+    Object.values(byId).forEach(pair => {
+      if(pair.length !== 2) return;
+      const a = getTeamComputedTotal(pair[0]), b = getTeamComputedTotal(pair[1]);
+      if(!a && !b) return;
+      map.set(`${w}|${String(pair[0].roster_id)}`, a > b ? 'W' : a < b ? 'L' : 'T');
+      map.set(`${w}|${String(pair[1].roster_id)}`, b > a ? 'W' : b < a ? 'L' : 'T');
+    });
+  });
+  _resCache.set(season, {mb, n: Object.keys(mb).length, map});
+  return map;
+}
+function starterResult(s){
+  if(s.playoff){ getPlayoffStarters(); return _poResult.get(`${s.year}|${s.week}|${s.teamRosterId}`) || null; }
+  const season = DB.seasons[s.year];
+  return season ? (regResultMap(season).get(`${s.week}|${String(s.teamRosterId)}`) || null) : null;
+}
+function wlRecord(list){
+  let w = 0, l = 0, t = 0;
+  list.forEach(x => { if(x.res === 'W') w++; else if(x.res === 'L') l++; else if(x.res === 'T') t++; });
+  const g = w + l + t;
+  return {w, l, t, g, pct: g ? (w + 0.5 * t) / g : null};
+}
+function recStr(r){ return r.g ? `${r.w}–${r.l}${r.t ? '–' + r.t : ''}` : '—'; }
+function pctStr(p){ return p == null ? '—' : (p * 100).toFixed(1) + '%'; }
+
+// A team-week = one team's whole lineup in one week. Built once for everything, then filtered.
+let _twCache = null, _twKey = null;
+function allTeamWeeks(){
+  const po = getPlayoffStarters();
+  const key = DB.allStarters.length + '|' + po.length + '|' + Object.keys((DB.manualScores || {})[CURRENT_SEASON] || {}).length;
+  if(_twCache && _twKey === key) return _twCache;
+  const groups = new Map();
+  const add = s => {
+    if(!s.managerKey) return;
+    if(!s.playoff && isProvisionalWeek(s.year, s.week)) return; // unverified weeks stay out, like POTG
+    const k = `${s.playoff ? 'p' : 'r'}|${s.year}|${s.week}|${s.teamRosterId}`;
+    let g = groups.get(k);
+    if(!g){ g = {year: s.year, week: s.week, rid: s.teamRosterId, mgr: s.managerKey, po: !!s.playoff, starters: []}; groups.set(k, g); }
+    g.starters.push(s);
+  };
+  DB.allStarters.forEach(add); po.forEach(add);
+  const list = [...groups.values()];
+  const sizeCount = {};
+  list.filter(g => !g.po).forEach(g => { const c = sizeCount[g.year] = sizeCount[g.year] || {}; c[g.starters.length] = (c[g.starters.length] || 0) + 1; });
+  const modal = {};
+  Object.keys(sizeCount).forEach(y => { modal[y] = Number(Object.entries(sizeCount[y]).sort((a, b) => b[1] - a[1] || b[0] - a[0])[0][0]); });
+  list.forEach(g => {
+    g.cnt = {PG:0, SG:0, SF:0, PF:0, C:0}; g.unknown = 0; g.pts = 0;
+    g.starters.forEach(s => { const p = posOf(s); if(p && g.cnt[p] !== undefined) g.cnt[p]++; else g.unknown++; g.pts += (s.points || 0); });
+    g.size = g.starters.length;
+    g.complete = g.size === modal[g.year] && g.unknown === 0 && FM_POS.reduce((a, p) => a + g.cnt[p], 0) === g.size;
+    g.form = FM_POS.map(p => g.cnt[p]).join('-');
+    g.res = starterResult(g.starters[0]);
+  });
+  _twCache = list; _twKey = key;
+  return list;
+}
+function buildTeamWeeks(years, mode){
+  const ys = new Set([...(years || [])].map(Number));
+  return allTeamWeeks().filter(g => (ys.size === 0 || ys.has(g.year)) && (mode === 'both' || (mode === 'po') === g.po) && !FILT.excluded.has(g.mgr));
+}
+function curTeamWeeks(){ return buildTeamWeeks(FILT.years, FILT.mode); }
+
+// ---------- shared UI bits ----------
+function filtBarHTML(){
+  const years = [...new Set(DB.allStarters.filter(s => !isProvisionalWeek(s.year, s.week)).map(s => s.year))].sort((a, b) => b - a);
+  const all = FILT.years.size === 0;
+  const eraActive = e => FILT.years.size === e.years.length && e.years.every(y => FILT.years.has(y));
+  const sel = 'padding:8px 12px;border-radius:var(--radius-md);border:1px solid var(--border);background:var(--bg-panel);color:var(--text);font-size:13px;';
+  return `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;align-items:center;">
+      <div class="yr-chip ${all ? 'active' : ''}" onclick="filtAllYears()">All seasons</div>
+      ${years.map(y => `<div class="yr-chip ${FILT.years.has(y) ? 'active' : ''}" onclick="filtToggleYear(${y})">${seasonLabel(y)}</div>`).join('')}
+    </div>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:16px;align-items:center;">
+      <select style="${sel}" onchange="FILT.mode=this.value;FILT_RERENDER()">
+        <option value="reg" ${FILT.mode === 'reg' ? 'selected' : ''}>Regular season</option>
+        <option value="both" ${FILT.mode === 'both' ? 'selected' : ''}>Regular season + playoffs</option>
+        <option value="po" ${FILT.mode === 'po' ? 'selected' : ''}>Playoffs only</option>
+      </select>
+      ${ERAS.map((e, i) => `<div class="yr-chip ${eraActive(e) ? 'active' : ''}" onclick="filtEra(${i})">${e.label}</div>`).join('')}
+      ${EXCLUDABLE_MANAGERS.map(k => `<label style="font-size:12.5px;color:var(--text-dim);display:flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" ${FILT.excluded.has(k) ? '' : 'checked'} onchange="filtIncl('${k}',this.checked)">Include ${mgrName(k)}</label>`).join('')}
+    </div>`;
+}
+function filtAllYears(){ FILT.years.clear(); FILT_RERENDER(); }
+function filtToggleYear(y){ if(FILT.years.has(y)) FILT.years.delete(y); else FILT.years.add(y); FILT_RERENDER(); }
+function filtEra(i){
+  const e = ERAS[i];
+  const same = FILT.years.size === e.years.length && e.years.every(y => FILT.years.has(y));
+  FILT.years = same ? new Set() : new Set(e.years);
+  FILT_RERENDER();
+}
+function filtIncl(k, on){ if(on) FILT.excluded.delete(k); else FILT.excluded.add(k); FILT_RERENDER(); }
+
+function heatBg(z){
+  if(z == null || isNaN(z)) return '';
+  const a = Math.min(Math.abs(z), 2) / 2 * 0.55;
+  return z >= 0 ? `background:rgba(95,184,176,${a.toFixed(3)});` : `background:rgba(201,48,75,${a.toFixed(3)});`;
+}
+function fmSecTitle(t, sub){
+  return `<h3 style="font-family:var(--font-display);font-size:19px;margin:26px 0 4px;">${t}</h3>${sub ? `<div style="color:var(--text-faint);font-size:12px;margin-bottom:12px;">${sub}</div>` : '<div style="margin-bottom:10px;"></div>'}`;
+}
+function fmOpenModal(html){
+  document.getElementById('modal-content').innerHTML = html;
+  document.getElementById('modal-overlay').classList.add('active');
+}
+const FM_TH = 'text-align:left;';
+function aggTW(list){
+  const n = list.length, pts = list.reduce((a, g) => a + g.pts, 0);
+  const rec = wlRecord(list);
+  return {n, avg: n ? pts / n : null, rec, pct: rec.pct};
+}
+
+// ---------- Formations page ----------
+function renderFormationsPanel(){
+  FILT_RERENDER = renderFormationsPanel;
+  const el = document.getElementById('formations-body');
+  const tws = curTeamWeeks();
+  const comp = tws.filter(g => g.complete);
+  const omitted = tws.length - comp.length;
+  const multi = (() => { let m = 0, t = 0; tws.forEach(g => g.starters.forEach(s => { t++; if((getPlayerPositions(s.pid, s.year) || []).length > 1) m++; })); return t ? Math.round(m / t * 100) : 0; })();
+
+  let html = provisionalNoticeHTML() + filtBarHTML();
+  if(!tws.length){ el.innerHTML = html + `<div class="empty-state"><i class="ti ti-layout-grid"></i>No lineups match these filters.</div>`; return; }
+  html += `<div style="color:var(--text-faint);font-size:12px;margin-bottom:14px;line-height:1.5;">${comp.length.toLocaleString()} complete lineups used${omitted ? `, ${omitted.toLocaleString()} omitted (empty slot or unrecognized position)` : ''}. Formation = starters by primary position (first listed Sleeper position), PG-SG-SF-PF-C. About ${multi}% of starts are multi-position players, so the primary position is a simplification.</div>`;
+
+  // League-wide table
+  const groups = {};
+  comp.forEach(g => (groups[g.form] = groups[g.form] || []).push(g));
+  let rows = Object.entries(groups).map(([form, list]) => ({form, ...aggTW(list)}));
+  const maxN = Math.max(1, ...rows.map(r => r.n));
+  const minS = Math.min(FM.minSample, maxN);
+  rows = rows.filter(r => r.n >= minS);
+  const sv = {form: r => r.form, n: r => r.n, avg: r => r.avg, rec: r => r.rec.w, pct: r => r.pct == null ? -1 : r.pct};
+  rows.sort((a, b) => { const A = sv[FM.sortCol](a), B = sv[FM.sortCol](b); return (A < B ? -1 : A > B ? 1 : 0) * FM.sortDir; });
+  const th = (c, label) => `<th onclick="fmSort('${c}')" class="${FM.sortCol === c ? 'sorted' : ''}" style="${FM_TH}">${label} <span class="sort-arrow">${FM.sortCol === c ? (FM.sortDir === -1 ? '↓' : '↑') : ''}</span></th>`;
+  html += fmSecTitle('League-wide formations', 'Every formation used. Use the slider to hide rare ones.');
+  html += `<div style="display:flex;align-items:center;gap:10px;margin-bottom:10px;font-size:12.5px;color:var(--text-dim);">Min sample <input type="range" min="1" max="${Math.min(maxN, 60)}" value="${minS}" oninput="FM.minSample=Number(this.value);renderFormationsPanel()" style="width:200px;"> <b style="color:var(--text);">${minS}</b> team-weeks</div>`;
+  html += `<div style="overflow-x:auto;"><table class="data-table"><thead><tr>${th('form', 'Formation PG-SG-SF-PF-C')}${th('n', 'Team-weeks')}${th('avg', 'Avg pts')}${th('rec', 'Record')}${th('pct', 'Win %')}</tr></thead><tbody>
+    ${rows.map(r => `<tr><td style="font-family:var(--font-mono);">${r.form}</td>
+      <td><div style="display:flex;align-items:center;gap:8px;"><span style="min-width:34px;">${r.n}</span><div style="height:7px;border-radius:4px;background:var(--accent);width:${Math.max(2, r.n / maxN * 120)}px;"></div></div></td>
+      <td>${fmtNum(r.avg)}</td><td>${recStr(r.rec)}</td><td>${pctStr(r.pct)}</td></tr>`).join('') || '<tr><td colspan="5" style="color:var(--text-faint);">Nothing at this minimum sample.</td></tr>'}</tbody></table></div>`;
+
+  // Trends
+  const trendDefs = [
+    ['2+ Centers', g => g.cnt.C >= 2], ['4+ Guards (PG+SG)', g => g.cnt.PG + g.cnt.SG >= 4],
+    ['5+ Forwards (SF+PF)', g => g.cnt.SF + g.cnt.PF >= 5], ['3+ PGs', g => g.cnt.PG >= 3]
+  ];
+  html += fmSecTitle('Position-group trends', 'Each group against every other complete lineup.');
+  html += `<div style="display:flex;gap:12px;flex-wrap:wrap;">` + trendDefs.map(([label, f]) => {
+    const a = aggTW(comp.filter(f)), b = aggTW(comp.filter(g => !f(g)));
+    if(!a.n) return `<div class="card" style="flex:1;min-width:230px;"><b>${label}</b><div style="color:var(--text-faint);font-size:12.5px;margin-top:6px;">Never used.</div></div>`;
+    const d = (a.avg != null && b.avg != null) ? a.avg - b.avg : null, dp = (a.pct != null && b.pct != null) ? (a.pct - b.pct) * 100 : null;
+    const col = v => v == null ? 'var(--text-dim)' : v >= 0 ? 'var(--good)' : 'var(--bad)';
+    return `<div class="card" style="flex:1;min-width:230px;"><b>${label}</b> <span style="color:var(--text-faint);font-size:12px;">${a.n} team-weeks</span>
+      <div style="font-size:13px;margin-top:8px;line-height:1.6;">Avg <b>${fmtNum(a.avg)}</b> vs ${fmtNum(b.avg)} <span style="color:${col(d)};">(${d == null ? '—' : (d >= 0 ? '+' : '') + d.toFixed(1)})</span><br>
+      Win % <b>${pctStr(a.pct)}</b> vs ${pctStr(b.pct)} <span style="color:${col(dp)};">(${dp == null ? '—' : (dp >= 0 ? '+' : '') + dp.toFixed(1) + ' pts'})</span></div></div>`;
+  }).join('') + `</div>`;
+
+  // Manager box
+  const mgrs = [...new Set(comp.map(g => g.mgr))].sort((a, b) => mgrName(a).localeCompare(mgrName(b)));
+  if(mgrs.length){
+    if(!FM.mgr || !mgrs.includes(FM.mgr)) FM.mgr = mgrs.includes(DB.myManagerKey) ? DB.myManagerKey : mgrs[0];
+    const mine = comp.filter(g => g.mgr === FM.mgr);
+    const mg = {};
+    mine.forEach(g => (mg[g.form] = mg[g.form] || []).push(g));
+    let mrows = Object.entries(mg).map(([form, list]) => ({form, ...aggTW(list)})).sort((a, b) => b.n - a.n);
+    const used = mrows.length;
+    const shown = FM.top === 'all' ? mrows : mrows.slice(0, Number(FM.top));
+    const pool = mrows.filter(r => r.n >= 5).length ? mrows.filter(r => r.n >= 5) : mrows;
+    const bestAvg = [...pool].sort((a, b) => b.avg - a.avg)[0];
+    const bestPct = [...pool].filter(r => r.pct != null).sort((a, b) => b.pct - a.pct)[0];
+    const sel = 'padding:8px 12px;border-radius:var(--radius-md);border:1px solid var(--border);background:var(--bg-panel);color:var(--text);font-size:13px;';
+    html += fmSecTitle('Manager box');
+    html += `<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
+      <select style="${sel}" onchange="FM.mgr=this.value;renderFormationsPanel()">${mgrs.map(k => `<option value="${k}" ${k === FM.mgr ? 'selected' : ''}>${mgrName(k)}</option>`).join('')}</select>
+      <select style="${sel}" onchange="FM.top=this.value;renderFormationsPanel()"><option value="6" ${FM.top === '6' ? 'selected' : ''}>Top 6</option><option value="12" ${FM.top === '12' ? 'selected' : ''}>Top 12</option><option value="all" ${FM.top === 'all' ? 'selected' : ''}>All ${used} used</option></select></div>`;
+    html += `<div class="card"><div style="font-size:13px;margin-bottom:10px;line-height:1.6;">${bestAvg ? `Highest-scoring formation: <b style="font-family:var(--font-mono);">${bestAvg.form}</b> (${fmtNum(bestAvg.avg)} avg, ${bestAvg.n} wks). ` : ''}${bestPct ? `Best win %: <b style="font-family:var(--font-mono);">${bestPct.form}</b> (${pctStr(bestPct.pct)}, ${bestPct.n} wks).` : ''} <span style="color:var(--text-faint);">${pool.length && pool[0].n >= 5 ? 'Formations with 5+ weeks.' : 'Fewer than 5 weeks per formation, so all are included.'}</span></div>
+      <table class="data-table"><thead><tr><th>Formation</th><th>Share</th><th>Weeks</th><th>Avg pts</th><th>Record</th><th>Win %</th></tr></thead><tbody>
+      ${shown.map(r => `<tr><td style="font-family:var(--font-mono);">${r.form}</td><td>${(r.n / mine.length * 100).toFixed(0)}%</td><td>${r.n}</td><td>${fmtNum(r.avg)}</td><td>${recStr(r.rec)}</td><td>${pctStr(r.pct)}</td></tr>`).join('')}
+      </tbody></table></div>`;
+  }
+
+  // By number of starters
+  html += fmSecTitle('By number of starters', 'Avg points and win % when a lineup starts N players at a position (hover a cell for the sample size).');
+  html += `<div style="overflow-x:auto;"><table class="data-table"><thead><tr><th>Position</th>${[0, 1, 2, 3, 4, '5+'].map(k => `<th style="text-align:center;">${k}</th>`).join('')}</tr></thead><tbody>
+    ${FM_POS.map(p => `<tr><td><b>${p}</b></td>${[0, 1, 2, 3, 4, 5].map(k => {
+      const a = aggTW(comp.filter(g => k === 5 ? g.cnt[p] >= 5 : g.cnt[p] === k));
+      return a.n ? `<td style="text-align:center;" title="${a.n} team-weeks">${fmtNum(a.avg)}<div style="font-size:11px;color:var(--text-faint);">${pctStr(a.pct)}</div></td>` : `<td style="text-align:center;color:var(--text-faint);">—</td>`;
+    }).join('')}</tr>`).join('')}</tbody></table></div>`;
+
+  html += utSectionHTML(tws);
+  el.innerHTML = html;
+}
+function fmSort(c){ if(FM.sortCol === c) FM.sortDir *= -1; else { FM.sortCol = c; FM.sortDir = c === 'form' ? 1 : -1; } renderFormationsPanel(); }
+
+// ---------- UT slot analytics ----------
+function utStarts(tws){ const out = []; tws.forEach(g => g.starters.forEach(s => { if(slotOf(s) === 'UTIL') out.push({s, g}); })); return out; }
+function utSectionHTML(tws){
+  const ut = utStarts(tws);
+  let html = fmSecTitle('UT slot analytics', 'The three UT slots, using the slot each start occupied in the lineup.');
+  if(!ut.length) return html + `<div style="color:var(--text-faint);font-size:12.5px;">No UT slot data for this selection yet. Old snapshots are filled in from the matchup data automatically; if this is empty, re-export the snapshot.</div>`;
+  const cols = [...FM_POS, 'Other'];
+  const colOf = s => { const p = posOf(s); return p && FM_POS.includes(p) ? p : 'Other'; };
+  const mgrs = [...new Set(tws.map(g => g.mgr))];
+  const usage = k => { const l = ut.filter(x => k === null || x.g.mgr === k); const c = {}; cols.forEach(p => c[p] = 0); l.forEach(x => c[colOf(x.s)]++); return {n: l.length, c}; };
+  const lg = usage(null);
+  const usageRows = [['League', lg], ...mgrs.map(k => [mgrName(k), usage(k)]).filter(r => r[1].n).sort((a, b) => b[1].n - a[1].n)];
+  html += `<h4 style="margin:6px 0 8px;">UT usage by position</h4><div style="overflow-x:auto;"><table class="data-table"><thead><tr><th>Manager</th>${cols.map(p => `<th style="text-align:center;">${p}</th>`).join('')}<th style="text-align:center;">UT starts</th></tr></thead><tbody>
+    ${usageRows.map(([n, u], i) => `<tr style="${i === 0 ? 'font-weight:700;' : ''}"><td>${n}</td>${cols.map(p => { const sh = u.n ? u.c[p] / u.n : 0; return `<td style="text-align:center;background:rgba(232,130,58,${(sh * 0.5).toFixed(3)});">${(sh * 100).toFixed(0)}%</td>`; }).join('')}<td style="text-align:center;">${u.n}</td></tr>`).join('')}</tbody></table></div>`;
+
+  // production
+  const games = {}; tws.forEach(g => games[g.mgr] = (games[g.mgr] || 0) + 1);
+  const prod = mgrs.map(k => { const l = ut.filter(x => x.g.mgr === k); const pts = l.reduce((a, x) => a + (x.s.points || 0), 0); return {k, ppg: games[k] ? pts / games[k] : null, pts}; }).filter(r => r.ppg != null).sort((a, b) => b.ppg - a.ppg);
+  const vals = prod.map(r => r.ppg), mean = vals.reduce((a, b) => a + b, 0) / (vals.length || 1);
+  const sd = Math.sqrt(vals.reduce((a, b) => a + (b - mean) * (b - mean), 0) / (vals.length || 1)) || 1;
+  html += `<h4 style="margin:18px 0 8px;">UT production (points per game from the 3 UT slots)</h4><div style="overflow-x:auto;"><table class="data-table"><thead><tr><th>#</th><th>Manager</th><th>UT pts / game</th><th>UT total</th></tr></thead><tbody>
+    ${prod.map((r, i) => `<tr style="cursor:pointer;" onclick="utDrill('${r.k}')" title="Click to see the players behind it"><td style="color:var(--text-faint);">${i + 1}</td><td>${mgrName(r.k)}</td><td style="${heatBg(Math.max(-2, Math.min(2, (r.ppg - mean) / sd)))}">${fmtNum(r.ppg)}</td><td>${fmtNum(r.pts, 0)}</td></tr>`).join('')}</tbody></table></div>`;
+
+  // G and F fill
+  const fill = slot => { const l = []; tws.forEach(g => g.starters.forEach(s => { if(slotOf(s) === slot) l.push(s); })); const by = {}; l.forEach(s => { const p = posOf(s) || 'Other'; (by[p] = by[p] || []).push(s); }); return {n: l.length, by}; };
+  const fr = [['G', fill('G')], ['F', fill('F')]];
+  html += `<h4 style="margin:18px 0 8px;">G and F slot fill</h4><div style="overflow-x:auto;"><table class="data-table"><thead><tr><th>Slot</th><th>Filled by</th><th>Starts</th><th>Share</th><th>Avg pts</th></tr></thead><tbody>
+    ${fr.map(([slot, f]) => Object.entries(f.by).sort((a, b) => b[1].length - a[1].length).map(([p, l]) => `<tr><td><b>${slot}</b></td><td>${p}</td><td>${l.length}</td><td>${(l.length / f.n * 100).toFixed(0)}%</td><td>${fmtNum(l.reduce((a, s) => a + (s.points || 0), 0) / l.length)}</td></tr>`).join('')).join('')}</tbody></table></div>`;
+
+  // best UT choice
+  const lean = g => {
+    const u = g.starters.filter(s => slotOf(s) === 'UTIL'); if(!u.length) return null;
+    let gd = 0, fw = 0, c = 0; u.forEach(s => { const p = posOf(s); if(p === 'PG' || p === 'SG') gd++; else if(p === 'SF' || p === 'PF') fw++; else if(p === 'C') c++; });
+    return gd >= 2 ? 'Guard-leaning (2+ guards)' : fw >= 2 ? 'Forward-leaning (2+ forwards)' : c >= 2 ? 'Center-leaning (2+ centers)' : 'Mixed';
+  };
+  const lg2 = {}; tws.forEach(g => { const l = lean(g); if(l) (lg2[l] = lg2[l] || []).push(g); });
+  html += `<h4 style="margin:18px 0 8px;">Best UT choice</h4><div style="color:var(--text-faint);font-size:12px;margin-bottom:8px;">Team-weeks grouped by how the three UT slots leaned. Descriptive only: managers choose UTs for a reason, so this is not proof of cause.</div>
+    <div style="overflow-x:auto;"><table class="data-table"><thead><tr><th>UT lean</th><th>Team-weeks</th><th>Avg pts</th><th>Record</th><th>Win %</th></tr></thead><tbody>
+    ${['Guard-leaning (2+ guards)', 'Forward-leaning (2+ forwards)', 'Center-leaning (2+ centers)', 'Mixed'].filter(k => lg2[k]).map(k => { const a = aggTW(lg2[k]); return `<tr><td>${k}</td><td>${a.n}</td><td>${fmtNum(a.avg)}</td><td>${recStr(a.rec)}</td><td>${pctStr(a.pct)}</td></tr>`; }).join('')}</tbody></table></div>`;
+  return html;
+}
+function playerAggRows(starts){
+  const m = {};
+  starts.forEach(s => { const a = m[s.pid] = m[s.pid] || {pid: s.pid, starts: 0, total: 0}; a.starts++; a.total += (s.points || 0); });
+  return Object.values(m).map(a => ({...a, avg: a.total / a.starts, name: (DB.playerMeta[a.pid] || {}).name || `Player ${a.pid}`}));
+}
+function playerTableHTML(rows){
+  return `<table class="data-table" style="font-size:12.5px;"><thead><tr><th>Player</th><th>Starts</th><th>Total</th><th>Avg</th></tr></thead><tbody>${rows.map(r => `<tr><td><span class="player-link" onclick="openPlayerModal('${r.pid}');return false;">${r.name}</span></td><td>${r.starts}</td><td>${fmtNum(r.total)}</td><td>${fmtNum(r.avg)}</td></tr>`).join('')}</tbody></table>`;
+}
+function utDrill(k){
+  const starts = []; curTeamWeeks().filter(g => g.mgr === k).forEach(g => g.starters.forEach(s => { if(slotOf(s) === 'UTIL') starts.push(s); }));
+  const rows = playerAggRows(starts).sort((a, b) => b.total - a.total).slice(0, 15);
+  fmOpenModal(`<h3 style="margin-bottom:4px;">${mgrName(k)} · UT slot players</h3><div style="color:var(--text-faint);font-size:12px;margin-bottom:10px;">Most UT points in the selected seasons.</div>${playerTableHTML(rows)}`);
+}
+
+// ---------- Position Scoring page ----------
+function psCol(s){
+  if(PS.utMode === 'own' && slotOf(s) === 'UTIL') return 'UT';
+  const p = posOf(s);
+  return p && FM_POS.includes(p) ? p : 'Other';
+}
+function renderPositionScoringPanel(){
+  FILT_RERENDER = renderPositionScoringPanel;
+  const el = document.getElementById('positionscoring-body');
+  const tws = curTeamWeeks();
+  let html = provisionalNoticeHTML() + filtBarHTML();
+  if(!tws.length){ el.innerHTML = html + `<div class="empty-state"><i class="ti ti-table"></i>No lineups match these filters.</div>`; return; }
+
+  const by = {};
+  tws.forEach(g => {
+    const m = by[g.mgr] = by[g.mgr] || {games: 0, cells: {}, total: 0, totalStarts: 0};
+    m.games++;
+    g.starters.forEach(s => {
+      const c = psCol(s), cell = m.cells[c] = m.cells[c] || {pts: 0, starts: 0};
+      cell.pts += (s.points || 0); cell.starts++; m.total += (s.points || 0); m.totalStarts++;
+    });
+  });
+  const hasOther = Object.values(by).some(m => m.cells.Other);
+  const cols = [...FM_POS, ...(PS.utMode === 'own' ? ['UT'] : []), ...(hasOther ? ['Other'] : []), 'Total'];
+  const val = (m, c) => {
+    const cell = c === 'Total' ? {pts: m.total, starts: m.totalStarts} : (m.cells[c] || {pts: 0, starts: 0});
+    if(PS.metric === 'pg') return m.games ? cell.pts / m.games : null;
+    if(PS.metric === 'ps') return cell.starts ? cell.pts / cell.starts : null;
+    if(PS.metric === 'tot') return cell.pts;
+    return m.total ? cell.pts / m.total * 100 : null;
+  };
+  const mk = Object.keys(by);
+  const stat = {};
+  cols.forEach(c => {
+    const vs = mk.map(k => val(by[k], c)).filter(v => v != null);
+    const mean = vs.reduce((a, b) => a + b, 0) / (vs.length || 1);
+    const sd = Math.sqrt(vs.reduce((a, b) => a + (b - mean) * (b - mean), 0) / (vs.length || 1));
+    stat[c] = {mean, sd, sorted: [...vs].sort((a, b) => b - a)};
+  });
+  const rank = (k, c) => { const v = val(by[k], c); return v == null ? null : stat[c].sorted.indexOf(v) + 1; };
+  const fmtV = v => v == null ? '—' : PS.metric === 'tot' ? fmtNum(v, 0) : PS.metric === 'share' ? v.toFixed(1) + '%' : fmtNum(v);
+  const order = mk.sort((a, b) => (val(by[b], 'Total') || 0) - (val(by[a], 'Total') || 0));
+  const sel = 'padding:8px 12px;border-radius:var(--radius-md);border:1px solid var(--border);background:var(--bg-panel);color:var(--text);font-size:13px;';
+  html += `<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
+    <select style="${sel}" onchange="PS.metric=this.value;renderPositionScoringPanel()">
+      <option value="pg" ${PS.metric === 'pg' ? 'selected' : ''}>Team points per game from the position</option>
+      <option value="ps" ${PS.metric === 'ps' ? 'selected' : ''}>Points per start</option>
+      <option value="tot" ${PS.metric === 'tot' ? 'selected' : ''}>Total points</option>
+      <option value="share" ${PS.metric === 'share' ? 'selected' : ''}>Share of team scoring</option></select>
+    <select style="${sel}" onchange="PS.utMode=this.value;PS.drill=null;renderPositionScoringPanel()">
+      <option value="own" ${PS.utMode === 'own' ? 'selected' : ''}>UT slot points in their own UT column</option>
+      <option value="pos" ${PS.utMode === 'pos' ? 'selected' : ''}>UT slot points credited to the player's position</option></select></div>`;
+  html += `<div style="color:var(--text-faint);font-size:12px;margin-bottom:12px;line-height:1.5;">${PS.utMode === 'own' ? 'A player started in a UT slot counts toward the UT column, not his own position column, so the columns add up to Total without double counting.' : 'Every start is credited to the player’s own position (no UT column); the position columns add up to Total.'} Cells are shaded by z-score against the league column average (teal above, crimson below); the small number is the rank.</div>`;
+
+  const me = DB.myManagerKey && by[DB.myManagerKey] ? DB.myManagerKey : null;
+  if(me){
+    const rk = cols.filter(c => c !== 'Total').map(c => ({c, r: rank(me, c)})).filter(x => x.r);
+    if(rk.length){
+      const worst = [...rk].sort((a, b) => b.r - a.r)[0], best = [...rk].sort((a, b) => a.r - b.r)[0];
+      html += `<div class="card" style="margin-bottom:14px;font-size:13.5px;"><b>${mgrName(me)}</b> is ${fmOrd(worst.r)} of ${mk.length} at ${worst.c}${best.c !== worst.c ? ` and ${fmOrd(best.r)} at ${best.c}` : ''}${rank(me, 'Total') ? `, and ${fmOrd(rank(me, 'Total'))} overall` : ''}.</div>`;
+    }
+  }
+  html += `<div style="overflow-x:auto;"><table class="data-table"><thead><tr><th>Manager</th>${cols.map(c => `<th style="text-align:center;">${c}</th>`).join('')}</tr></thead><tbody>
+    ${order.map(k => `<tr style="${k === me ? 'outline:1px solid var(--accent);outline-offset:-1px;' : ''}"><td style="${k === me ? 'color:var(--accent);font-weight:700;' : ''}">${mgrName(k)}</td>
+      ${cols.map(c => { const v = val(by[k], c), s = stat[c], z = v == null || !s.sd ? 0 : Math.max(-2, Math.min(2, (v - s.mean) / s.sd));
+        return `<td style="text-align:center;cursor:pointer;${heatBg(z)}" onclick="psDrillOpen('${k}','${c}')"><div style="font-family:var(--font-mono);">${fmtV(v)}</div><div style="font-size:10.5px;color:var(--text-dim);">${rank(k, c) || '—'}</div></td>`; }).join('')}</tr>`).join('')}
+    <tr style="font-weight:700;"><td>League avg</td>${cols.map(c => `<td style="text-align:center;font-family:var(--font-mono);">${fmtV(stat[c].mean)}</td>`).join('')}</tr></tbody></table></div>
+    <div id="ps-drill"></div>`;
+  el.innerHTML = html;
+  if(PS.drill) psRenderDrill();
+}
+function psDrillOpen(k, c){ PS.drill = {k, c}; psRenderDrill(); const d = document.getElementById('ps-drill'); if(d) d.scrollIntoView({behavior: 'smooth', block: 'nearest'}); }
+function psRenderDrill(){
+  const d = document.getElementById('ps-drill'); if(!d || !PS.drill) return;
+  const {k, c} = PS.drill;
+  const starts = []; curTeamWeeks().filter(g => g.mgr === k).forEach(g => g.starters.forEach(s => { if(c === 'Total' || psCol(s) === c) starts.push(s); }));
+  const rows = playerAggRows(starts);
+  const top = [...rows].sort((a, b) => b.total - a.total).slice(0, 8);
+  const pool = rows.filter(r => r.starts >= 3), lowPool = pool.length >= 3 ? pool : rows;
+  const low = [...lowPool].sort((a, b) => a.avg - b.avg).slice(0, 8);
+  d.innerHTML = `<div class="card" style="margin-top:16px;"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;"><h4>${mgrName(k)} · ${c === 'Total' ? 'all starters' : c}</h4><button class="sb-btn" style="width:auto;padding:5px 10px;" onclick="PS.drill=null;document.getElementById('ps-drill').innerHTML=''">Close</button></div>
+    <div style="display:flex;gap:20px;flex-wrap:wrap;"><div style="flex:1;min-width:260px;"><div style="font-size:11px;color:var(--text-faint);text-transform:uppercase;margin-bottom:6px;">Most points</div>${playerTableHTML(top)}</div>
+    <div style="flex:1;min-width:260px;"><div style="font-size:11px;color:var(--text-faint);text-transform:uppercase;margin-bottom:6px;">Lowest per start ${lowPool === pool ? '(min 3 starts)' : ''}</div>${playerTableHTML(low)}</div></div></div>`;
+}
+
+
 const RENDER_FNS = {
   dashboard: renderDashboard,
   recap: renderRecapPanel,
@@ -2002,6 +2457,8 @@ const RENDER_FNS = {
   projections: renderProjectionsPanel,
   playoffs: renderPlayoffsPanel,
   matchups: renderMatchupsPanel,
+  formations: renderFormationsPanel,
+  positionscoring: renderPositionScoringPanel,
   search: renderSearch
 };
 
@@ -5416,6 +5873,7 @@ async function loadAllData(onProgress = () => {}){
       console.warn(`[Archive] Live load failed for ${seasonLabel(y)}:`, e.message);
     }
   }
+  backfillSlots();
   updateDataCheckUI();
   onProgress(100, '');
 }
