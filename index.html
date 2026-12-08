@@ -1538,6 +1538,7 @@ const NAV_GROUPS = [
       {key:'projections',   label:'Projections',     icon:'ti-target',         desc:'Weekly projected points, where Sleeper provides them.', ready:true},
       {key:'playoffs',      label:'Playoffs',        icon:'ti-tournament',     desc:'Every playoff matchup by year, and all-time playoff standings.', ready:true},
       {key:'formations',   label:'Formations',      icon:'ti-layout-grid',    desc:'Which starting formations the Fellowship uses, how they score, and how the UT slots are used.', ready:true},
+      {key:'playoffscoring', label:'Playoff Scoring', icon:'ti-trophy', desc:'Points scored by starters in championship-bracket games on the way to the title game.', ready:true},
       {key:'compare',      label:'Player Compare',  icon:'ti-arrows-left-right', desc:'Put two players side by side: scoring, boom/bust, and the record of the lineups they started in.', ready:true},
       {key:'positionscoring', label:'Position Scoring', icon:'ti-table',      desc:'Where each team\u2019s points come from, by position, as a league heatmap.', ready:true},
       {key:'matchups',      label:'Matchups',        icon:'ti-calendar-event', desc:'Every matchup in Fellowship history, regular season and playoffs.', ready:true}
@@ -2630,6 +2631,120 @@ function renderCompareResult(){
 }
 
 
+/* ============================================================
+   PLAYOFF SCORING
+   Starts by players in championship-bracket games on the way to the title game only
+   (getPlayoffStarters() already excludes the losers bracket, 3rd/5th-place and other
+   consolation games, and bye weeks). Regular-season stats are never mixed in.
+   ============================================================ */
+const PLS = { year:'all', mgr:'all', pos:'all', search:'', sort:{col:'total', dir:-1}, page:1 };
+
+function poBracketGame(year, week, rid){
+  const season = DB.seasons[year]; if(!season || !season.playoffWeekStart) return null;
+  const r = week - season.playoffWeekStart + 1;
+  return (DB.playoffBrackets[year] || []).find(b => b.r === r && b.t1 != null && b.t2 != null && (String(b.t1) === String(rid) || String(b.t2) === String(rid))) || null;
+}
+function poMaxRound(year){ const br = DB.playoffBrackets[year] || []; return br.length ? Math.max(...br.map(b => b.r)) : 0; }
+function poRoundLabel(year, week){
+  const season = DB.seasons[year]; if(!season) return `Wk ${week}`;
+  const r = week - season.playoffWeekStart + 1, fromEnd = poMaxRound(year) - r;
+  return fromEnd === 0 ? 'Docile Cup' : fromEnd === 1 ? 'Semis' : fromEnd === 2 ? 'Quarters' : `Round ${r}`;
+}
+function poOpponentName(s){
+  const g = poBracketGame(s.year, s.week, s.teamRosterId); if(!g) return '—';
+  const oppRid = String(g.t1) === String(s.teamRosterId) ? g.t2 : g.t1;
+  const mk = DB.seasons[s.year].rosterIdToManagerKey[oppRid];
+  return mgrName(mk);
+}
+function poIsTitleWin(s){
+  const season = DB.seasons[s.year];
+  return !!season && s.week === season.playoffWeekStart + poMaxRound(s.year) - 1 && starterResult(s) === 'W';
+}
+// Playoff career totals per player (used for the leaderboard rank on player cards).
+function poTotalsByPid(){
+  const m = {}; getPlayoffStarters().forEach(s => { m[s.pid] = (m[s.pid] || 0) + (s.points || 0); });
+  return m;
+}
+
+function renderPlayoffScoringPanel(){
+  const el = document.getElementById('playoffscoring-body');
+  const all = getPlayoffStarters();
+  if(!all.length){ el.innerHTML = `<div class="empty-state"><i class="ti ti-trophy"></i>No playoff lineup data loaded yet.</div>`; return; }
+  const years = [...new Set(all.map(s => s.year))].sort((a, b) => b - a);
+  const mgrs = [...new Set(all.map(s => s.managerKey).filter(Boolean))].sort((a, b) => mgrName(a).localeCompare(mgrName(b)));
+  const sel = 'padding:9px 12px;border-radius:var(--radius-md);border:1px solid var(--border);background:var(--bg-panel);color:var(--text);font-size:13px;';
+  const th = (c, label) => `<th onclick="plsSort('${c}')" class="${PLS.sort.col === c ? 'sorted' : ''}">${label} <span class="sort-arrow">${PLS.sort.col === c ? (PLS.sort.dir === -1 ? '↓' : '↑') : ''}</span></th>`;
+  el.innerHTML = `
+    <div style="color:var(--text-faint);font-size:12px;margin-bottom:12px;line-height:1.5;">Points scored while starting in championship-bracket games on the way to the title game. Losers bracket, 3rd/5th-place and other consolation games, and bye weeks are excluded.</div>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px;align-items:center;">
+      <input id="pls-search" type="text" placeholder="Search players..." value="${PLS.search}" style="flex:1;min-width:180px;${sel}">
+      <select id="pls-pos" style="${sel}"><option value="all">All positions</option>${TRUE_POSITIONS.map(p => `<option value="${p}" ${PLS.pos === p ? 'selected' : ''}>${p}</option>`).join('')}</select>
+      <select id="pls-mgr" style="${sel}"><option value="all">All managers</option>${mgrs.map(k => `<option value="${k}" ${PLS.mgr === k ? 'selected' : ''}>${mgrName(k)}</option>`).join('')}</select>
+      <div style="display:flex;align-items:center;gap:8px;margin-left:auto;">
+        <button id="pls-prev" class="sb-btn" title="Previous page"><i class="ti ti-chevron-left"></i></button>
+        <span id="pls-page" style="font-size:12.5px;color:var(--text-dim);white-space:nowrap;min-width:80px;text-align:center;">Page 1</span>
+        <button id="pls-next" class="sb-btn" title="Next page"><i class="ti ti-chevron-right"></i></button>
+      </div>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px;">
+      <div class="yr-chip ${PLS.year === 'all' ? 'active' : ''}" data-y="all">All-Time</div>
+      ${years.map(y => `<div class="yr-chip ${String(PLS.year) === String(y) ? 'active' : ''}" data-y="${y}">${seasonLabel(y)}</div>`).join('')}
+    </div>
+    <div style="overflow-x:auto;"><table class="data-table"><thead><tr>
+      <th style="cursor:default;">#</th><th style="cursor:default;">Player</th><th style="cursor:default;">Pos</th><th style="cursor:default;">Team</th>
+      ${th('total', 'Total Pts')}${th('starts', 'Games')}${th('avg', 'Avg')}${th('best', 'Best')}
+      <th style="cursor:default;" title="Record of the lineups he started in, playoff games only">W-L</th>${th('wpct', 'Win %')}${th('titles', 'Titles')}
+    </tr></thead><tbody id="pls-body"></tbody></table></div>`;
+  el.querySelectorAll('.yr-chip').forEach(c => c.addEventListener('click', () => { PLS.year = c.dataset.y === 'all' ? 'all' : Number(c.dataset.y); PLS.page = 1; renderPlayoffScoringPanel(); }));
+  document.getElementById('pls-search').addEventListener('input', e => { PLS.search = e.target.value; PLS.page = 1; renderPlsBody(); });
+  document.getElementById('pls-pos').addEventListener('change', e => { PLS.pos = e.target.value; PLS.page = 1; renderPlsBody(); });
+  document.getElementById('pls-mgr').addEventListener('change', e => { PLS.mgr = e.target.value; PLS.page = 1; renderPlsBody(); });
+  document.getElementById('pls-prev').addEventListener('click', () => { if(PLS.page > 1){ PLS.page--; renderPlsBody(); } });
+  document.getElementById('pls-next').addEventListener('click', () => { PLS.page++; renderPlsBody(); });
+  renderPlsBody();
+}
+function plsSort(c){ PLS.sort = PLS.sort.col === c ? {col: c, dir: PLS.sort.dir * -1} : {col: c, dir: -1}; PLS.page = 1; renderPlsBody(); renderPlayoffScoringPanel(); }
+function renderPlsBody(){
+  const body = document.getElementById('pls-body'); if(!body) return;
+  let list = getPlayoffStarters();
+  if(PLS.year !== 'all') list = list.filter(s => s.year === PLS.year);
+  if(PLS.mgr !== 'all') list = list.filter(s => s.managerKey === PLS.mgr);
+  const agg = {};
+  list.forEach(s => {
+    const a = agg[s.pid] = agg[s.pid] || {pid: s.pid, starts: 0, total: 0, best: 0, w: 0, l: 0, t: 0, titles: 0};
+    const p = s.points || 0; a.starts++; a.total += p; if(p > a.best) a.best = p;
+    const r = starterResult(s); if(r === 'W') a.w++; else if(r === 'L') a.l++; else if(r === 'T') a.t++;
+    if(poIsTitleWin(s)) a.titles++;
+  });
+  const q = normalizeNameForMatch(PLS.search);
+  let rows = Object.values(agg).map(a => {
+    const meta = DB.playerMeta[a.pid] || {}, g = a.w + a.l + a.t;
+    return {...a, name: meta.name || `Player ${a.pid}`, team: meta.teamAbbr || '', positions: getPlayerPositions(a.pid, CURRENT_SEASON), avg: a.total / a.starts, wpct: g ? (a.w + 0.5 * a.t) / g : -1};
+  });
+  if(q) rows = rows.filter(r => normalizeNameForMatch(r.name).includes(q));
+  if(PLS.pos !== 'all') rows = rows.filter(r => r.positions.includes(PLS.pos));
+  const {col, dir} = PLS.sort;
+  rows.sort((a, b) => ((a[col] - b[col]) * dir) || (b.total - a.total));
+  const pages = Math.max(1, Math.ceil(rows.length / PLAYERS_PAGE_SIZE));
+  if(PLS.page > pages) PLS.page = pages;
+  const start = (PLS.page - 1) * PLAYERS_PAGE_SIZE;
+  document.getElementById('pls-page').textContent = rows.length ? `Page ${PLS.page} of ${pages}` : 'Page 0 of 0';
+  document.getElementById('pls-prev').disabled = PLS.page <= 1;
+  document.getElementById('pls-next').disabled = PLS.page >= pages;
+  if(!rows.length){ body.innerHTML = `<tr><td colspan="11" style="text-align:center;color:var(--text-faint);padding:24px;">No players found.</td></tr>`; return; }
+  body.innerHTML = rows.slice(start, start + PLAYERS_PAGE_SIZE).map((r, i) => `<tr>
+    <td style="color:var(--text-faint);">${start + i + 1}</td>
+    <td><span class="player-link" onclick="openPlayerModal('${r.pid}');return false;">${r.name}</span></td>
+    <td>${renderPositionBadge(r.positions)}</td>
+    <td style="color:var(--text-dim);font-size:12px;">${r.team}</td>
+    <td>${fmtNum(r.total)}</td><td>${r.starts}</td><td>${fmtNum(r.avg)}</td><td>${fmtNum(r.best)}</td>
+    <td style="color:var(--text-dim);">${recStr({g: r.w + r.l + r.t, w: r.w, l: r.l, t: r.t})}</td>
+    <td>${r.wpct < 0 ? '—' : (r.wpct * 100).toFixed(0) + '%'}</td>
+    <td>${r.titles ? `<span style="color:var(--gold);font-weight:700;">${'★'.repeat(Math.min(r.titles, 5))} ${r.titles}</span>` : '—'}</td>
+  </tr>`).join('');
+}
+
+
 const RENDER_FNS = {
   dashboard: renderDashboard,
   recap: renderRecapPanel,
@@ -2655,6 +2770,7 @@ const RENDER_FNS = {
   formations: renderFormationsPanel,
   positionscoring: renderPositionScoringPanel,
   compare: renderComparePanel,
+  playoffscoring: renderPlayoffScoringPanel,
   search: renderSearch
 };
 
@@ -5358,6 +5474,11 @@ function buildLeagueContext(){
       lines.push(`  ${name} (${pos}): ${d.pts.toFixed(1)} pts in ${d.starts} starts, lineups he started in went ${d.w}-${d.l}`);
     });
 
+    lines.push('\nTOP 10 PLAYOFF SCORERS (championship-bracket games only, all-time):');
+    Object.entries(poTotalsByPid()).sort((a,b)=>b[1]-a[1]).slice(0,10).forEach(([pid,t]) => {
+      lines.push(`  ${(DB.playerMeta[pid]||{}).name || pid}: ${t.toFixed(1)} pts in ${getPlayoffStarters().filter(s=>s.pid===pid).length} playoff starts`);
+    });
+
     lines.push('\nPLAYER-MANAGER HISTORY (top 5 players per manager by points):');
     const mgrPlayerPts = {};
     DB.allStarters.forEach(s => {
@@ -5843,6 +5964,9 @@ function openPlayerModal(pid){
   const regRec = wlRecord(all.map(s => ({res: starterResult(s)})));
   const poStarts = getPlayoffStarters().filter(s => s.pid === pid);
   const poRec = wlRecord(poStarts.map(s => ({res: starterResult(s)})));
+  const poTotal = poStarts.reduce((a, b) => a + (b.points || 0), 0), poBest = poStarts.reduce((a, b) => Math.max(a, b.points || 0), 0);
+  const poRank = poStarts.length ? Object.entries(poTotalsByPid()).sort((a, b) => b[1] - a[1]).findIndex(([id]) => id === pid) + 1 : 0;
+  const poTitles = poStarts.filter(poIsTitleWin).length;
   const awards = computePlayerAwards(pid);
   const acq = getPlayerAcquisition(pid);
   const trades = DB.transactions.filter(t => Object.keys(t.adds||{}).includes(pid)).sort((a,b) => b.year-a.year || b.week-a.week);
@@ -5908,6 +6032,11 @@ function openPlayerModal(pid){
         <div style="font-size:11px;color:var(--text-faint);">${pctStr(poRec.pct)}</div>
       </div>
     </div>
+    ${poStarts.length ? `<div style="font-size:10.5px;color:var(--text-faint);text-transform:uppercase;letter-spacing:.05em;margin:-4px 0 8px;">Playoff scoring (championship bracket only)</div>
+    <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:16px;">
+      ${[['Playoff Pts', fmtNum(poTotal, 0)], ['Games', poStarts.length], ['Avg', fmtNum(poTotal / poStarts.length)], ['Best', fmtNum(poBest)]].map(([l, v]) => `<div class="card" style="padding:10px;text-align:center;"><div style="font-size:9.5px;color:var(--text-faint);text-transform:uppercase;letter-spacing:.05em;">${l}</div><div style="font-size:19px;font-weight:700;color:var(--gold);">${v}</div></div>`).join('')}
+    </div>
+    <div style="font-size:12px;color:var(--text-dim);margin:-8px 0 14px;">Playoff leaderboard rank ${poRank ? '#' + poRank : '\u2014'}${poTitles ? ` \u00b7 ${poTitles} title${poTitles === 1 ? '' : 's'} as a starter` : ''}</div>` : ''}
     <button class="sb-btn" style="width:auto;padding:6px 12px;margin-bottom:14px;" onclick="cmpFrom('${pid}')"><i class="ti ti-arrows-left-right" style="margin-right:6px;"></i>Compare</button>
 
     ${acq ? `<div class="card" style="margin-bottom:12px;">
@@ -5986,10 +6115,42 @@ function openPlayerModal(pid){
       </table>
     </div>
     ${poStarts.length ? `<div style="margin-top:16px;">
-      <div style="font-size:10.5px;color:var(--text-faint);text-transform:uppercase;letter-spacing:.05em;margin-bottom:8px;">Playoff Games (record kept separate)</div>
-      <table class="data-table" style="font-size:12px;"><thead><tr><th>Season</th><th>Round wk</th><th>Points</th><th>Result</th><th>Started By</th></tr></thead><tbody>
-      ${[...poStarts].sort((a,b) => b.year-a.year || a.week-b.week).map(g => `<tr><td>${seasonLabel(g.year)}</td><td>Wk ${g.week}</td><td style="font-family:var(--font-mono);">${fmtNum(g.points)}</td><td>${resBadge(starterResult(g))}</td><td style="color:var(--text-dim);">${(getManager(g.managerKey)||{}).name || g.managerKey || '?'}</td></tr>`).join('')}
-      </tbody></table></div>` : ''}
+      <div style="font-size:10.5px;color:var(--text-faint);text-transform:uppercase;letter-spacing:.05em;margin-bottom:8px;">Playoff Breakdown <span style="text-transform:none;color:var(--text-faint);">(click a row for the game log; record kept separate)</span></div>
+      <table class="data-table">
+        <thead><tr><th>Season</th><th>Games</th><th>Total</th><th>Avg</th><th>W-L</th><th>Manager(s)</th></tr></thead>
+        <tbody>${[...new Set(poStarts.map(g => g.year))].sort((a, b) => b - a).map(year => {
+          const games = poStarts.filter(g => g.year === year).sort((a, b) => a.week - b.week);
+          const tot = games.reduce((a, g) => a + (g.points || 0), 0);
+          const rec = wlRecord(games.map(g => ({res: starterResult(g)})));
+          const mgrs = [...new Set(games.map(g => mgrName(g.managerKey)))].join(', ');
+          const logId = `pogamelog-${pid}-${year}`, chevId = `pochevron-${pid}-${year}`;
+          return `<tr style="cursor:pointer;" onclick="toggleGameLog('${logId}','${chevId}')">
+            <td><i id="${chevId}" class="ti ti-chevron-right" style="font-size:12px;margin-right:5px;color:var(--text-faint);display:inline-block;transition:transform .15s;"></i>${seasonLabel(year)}</td>
+            <td>${games.length}</td><td>${fmtNum(tot)}</td><td>${fmtNum(tot / games.length)}</td><td>${recStr(rec)}</td>
+            <td style="font-size:11.5px;color:var(--text-dim);">${mgrs}</td>
+          </tr>
+          <tr id="${logId}" style="display:none;">
+            <td colspan="6" style="padding:0;background:var(--bg-hover);">
+              <table style="width:100%;font-size:12px;border-collapse:collapse;">
+                <thead><tr style="color:var(--text-faint);">
+                  <th style="padding:6px 12px;text-align:left;font-weight:600;">Round</th>
+                  <th style="padding:6px 12px;text-align:left;font-weight:600;">Points</th>
+                  <th style="padding:6px 12px;text-align:left;font-weight:600;">Opponent</th>
+                  <th style="padding:6px 12px;text-align:left;font-weight:600;">Result</th>
+                  <th style="padding:6px 12px;text-align:left;font-weight:600;">Started By</th>
+                </tr></thead>
+                <tbody>${games.map(g => `<tr style="border-top:1px solid var(--border-soft);">
+                  <td style="padding:5px 12px;">${poRoundLabel(g.year, g.week)} <span style="color:var(--text-faint);">(Wk ${g.week})</span></td>
+                  <td style="padding:5px 12px;font-family:var(--font-mono);">${fmtNum(g.points)}</td>
+                  <td style="padding:5px 12px;">vs ${poOpponentName(g)}</td>
+                  <td style="padding:5px 12px;">${resBadge(starterResult(g))}${poIsTitleWin(g) ? ' <span style="color:var(--gold);">\u2605</span>' : ''}</td>
+                  <td style="padding:5px 12px;color:var(--text-dim);">${mgrName(g.managerKey)}</td>
+                </tr>`).join('')}</tbody>
+              </table>
+            </td>
+          </tr>`;
+        }).join('')}</tbody>
+      </table></div>` : ''}
   `;
   overlay.classList.add('active');
 }
