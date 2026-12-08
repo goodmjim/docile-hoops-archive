@@ -1538,6 +1538,7 @@ const NAV_GROUPS = [
       {key:'projections',   label:'Projections',     icon:'ti-target',         desc:'Weekly projected points, where Sleeper provides them.', ready:true},
       {key:'playoffs',      label:'Playoffs',        icon:'ti-tournament',     desc:'Every playoff matchup by year, and all-time playoff standings.', ready:true},
       {key:'formations',   label:'Formations',      icon:'ti-layout-grid',    desc:'Which starting formations the Fellowship uses, how they score, and how the UT slots are used.', ready:true},
+      {key:'compare',      label:'Player Compare',  icon:'ti-arrows-left-right', desc:'Put two players side by side: scoring, boom/bust, and the record of the lineups they started in.', ready:true},
       {key:'positionscoring', label:'Position Scoring', icon:'ti-table',      desc:'Where each team\u2019s points come from, by position, as a league heatmap.', ready:true},
       {key:'matchups',      label:'Matchups',        icon:'ti-calendar-event', desc:'Every matchup in Fellowship history, regular season and playoffs.', ready:true}
     ]
@@ -2113,6 +2114,7 @@ function regResultMap(season){
 }
 function starterResult(s){
   if(s.playoff){ getPlayoffStarters(); return _poResult.get(`${s.year}|${s.week}|${s.teamRosterId}`) || null; }
+  if(isProvisionalWeek(s.year, s.week)) return null; // unverified weeks never feed a W/L
   const season = DB.seasons[s.year];
   return season ? (regResultMap(season).get(`${s.week}|${String(s.teamRosterId)}`) || null) : null;
 }
@@ -2465,6 +2467,169 @@ function psRenderDrill(){
 }
 
 
+/* ============================================================
+   PLAYER COMPARE  (+ W/L helpers live in the Formations block above)
+   Two players side by side under the same filters. Boom/bust thresholds are
+   percentile-computed per primary position: boom = top 20% of all starts at the
+   position, bust = bottom 20%. CMP_THRESH[pos] = [boom, bust].
+   ============================================================ */
+const CMP = { a:null, b:null, years:new Set(), mode:'reg', minStarts:5 };
+let CMP_THRESH = {}, _cmpThreshKey = null, _cmpPool = null, _cmpPoolKey = null;
+
+function cmpPrimaryPos(pid){ return (getPlayerPositions(pid, CURRENT_SEASON) || [])[0] || null; }
+function cmpVerifiedStarts(){ return DB.allStarters.filter(s => !isProvisionalWeek(s.year, s.week) && s.points != null); }
+function cmpComputeThresh(){
+  const key = DB.allStarters.length + '|' + Object.keys((DB.manualScores || {})[CURRENT_SEASON] || {}).length;
+  if(_cmpThreshKey === key) return CMP_THRESH;
+  const by = {};
+  cmpVerifiedStarts().forEach(s => { const p = cmpPrimaryPos(s.pid); if(p) (by[p] = by[p] || []).push(s.points); });
+  const t = {};
+  Object.keys(by).forEach(p => {
+    const v = by[p].sort((a, b) => a - b), n = v.length;
+    if(n >= 10) t[p] = [v[Math.min(n - 1, Math.floor(0.8 * n))], v[Math.floor(0.2 * n)]];
+  });
+  CMP_THRESH = t; _cmpThreshKey = key;
+  return t;
+}
+function cmpPool(){
+  const key = DB.allStarters.length + '|' + getPlayoffStarters().length;
+  if(_cmpPool && _cmpPoolKey === key) return _cmpPool;
+  const m = {};
+  DB.allStarters.concat(getPlayoffStarters()).forEach(s => { m[s.pid] = (m[s.pid] || 0) + 1; });
+  _cmpPool = Object.keys(m).map(pid => ({pid, starts: m[pid], name: (DB.playerMeta[pid] || {}).name || `Player ${pid}`, norm: normalizeNameForMatch((DB.playerMeta[pid] || {}).name || ''), pos: cmpPrimaryPos(pid)})).sort((a, b) => b.starts - a.starts);
+  _cmpPoolKey = key;
+  return _cmpPool;
+}
+function cmpStarts(pid, f){
+  const ys = f.years;
+  const src = f.mode === 'po' ? getPlayoffStarters() : DB.allStarters;
+  return src.filter(s => s.pid === pid && (ys.size === 0 || ys.has(s.year)) && (f.mode === 'po' || !isProvisionalWeek(s.year, s.week)));
+}
+function cmpStats(pid, f){
+  const list = cmpStarts(pid, f);
+  const pos = cmpPrimaryPos(pid), th = cmpComputeThresh()[pos] || null;
+  const pts = list.map(s => s.points || 0);
+  const n = pts.length, total = pts.reduce((a, b) => a + b, 0);
+  const rec = wlRecord(list.map(s => ({res: starterResult(s)})));
+  const boom = th ? pts.filter(p => p >= th[0]).length : null, bust = th ? pts.filter(p => p < th[1]).length : null;
+  return {pid, name: (DB.playerMeta[pid] || {}).name || `Player ${pid}`, pos, team: (DB.playerMeta[pid] || {}).teamAbbr || '', th, starts: n, total,
+    avg: n ? total / n : null, high: n ? Math.max(...pts) : null, low: n ? Math.min(...pts) : null,
+    boom, bust, boomRate: n && th ? boom / n : null, bustRate: n && th ? bust / n : null, rec};
+}
+
+function cmpWriteHash(){
+  if(!CMP.a && !CMP.b) return;
+  const h = `#compare=${CMP.a || ''},${CMP.b || ''}&y=${[...CMP.years].sort().join(',')}&m=${CMP.mode}&min=${CMP.minStarts}`;
+  try{ history.replaceState(null, '', h); }catch(e){ location.hash = h; }
+}
+// Restores a shared compare link (#compare=pidA,pidB&y=2025,2026&m=reg&min=5) after the archive loads.
+function handleDeepLink(){
+  const m = /^#compare=([^,&]*),([^&]*)(.*)$/.exec(location.hash || '');
+  if(!m) return;
+  CMP.a = m[1] && DB.playerMeta[m[1]] ? m[1] : null;
+  CMP.b = m[2] && DB.playerMeta[m[2]] ? m[2] : null;
+  const q = new URLSearchParams(m[3].replace(/^&/, ''));
+  CMP.years = new Set((q.get('y') || '').split(',').filter(Boolean).map(Number));
+  CMP.mode = q.get('m') === 'po' ? 'po' : 'reg';
+  CMP.minStarts = Math.max(1, Number(q.get('min')) || 5);
+  switchTab('compare');
+}
+function cmpFrom(pid){
+  document.getElementById('modal-overlay').classList.remove('active');
+  if(!CMP.a || CMP.a === pid) CMP.a = pid; else CMP.b = pid;
+  switchTab('compare');
+}
+
+function renderComparePanel(){
+  const el = document.getElementById('compare-body');
+  const years = [...new Set(DB.allStarters.filter(s => !isProvisionalWeek(s.year, s.week)).map(s => s.year))].sort((a, b) => b - a);
+  const sel = 'padding:8px 12px;border-radius:var(--radius-md);border:1px solid var(--border);background:var(--bg-panel);color:var(--text);font-size:13px;';
+  const picker = side => `<div style="flex:1;min-width:220px;position:relative;">
+      <input id="cmp-in-${side}" type="text" autocomplete="off" placeholder="Player ${side.toUpperCase()}: type a name..." value="${CMP[side] ? ((DB.playerMeta[CMP[side]] || {}).name || '') : ''}"
+        oninput="cmpType('${side}')" onkeydown="cmpKey(event,'${side}')" onfocus="this.select()" style="width:100%;${sel}">
+      <div id="cmp-list-${side}" style="display:none;position:absolute;z-index:20;left:0;right:0;top:100%;margin-top:4px;background:var(--bg-elevated);border:1px solid var(--border);border-radius:var(--radius-md);overflow:hidden;"></div></div>`;
+  el.innerHTML = provisionalNoticeHTML() + `
+    <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:12px;">
+      ${picker('a')}<button class="sb-btn" style="width:auto;padding:8px 12px;" title="Swap players" onclick="cmpSwap()"><i class="ti ti-arrows-exchange"></i></button>${picker('b')}
+      <button class="sb-btn" style="width:auto;padding:8px 12px;" title="Copy a link to this comparison" onclick="cmpShare(this)"><i class="ti ti-link" style="margin-right:6px;"></i>Share</button>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;align-items:center;">
+      <div class="yr-chip ${CMP.years.size === 0 ? 'active' : ''}" onclick="CMP.years.clear();renderComparePanel()">All seasons</div>
+      ${years.map(y => `<div class="yr-chip ${CMP.years.has(y) ? 'active' : ''}" onclick="cmpToggleYear(${y})">${seasonLabel(y)}</div>`).join('')}
+    </div>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:18px;align-items:center;font-size:12.5px;color:var(--text-dim);">
+      <select style="${sel}" onchange="CMP.mode=this.value;renderComparePanel()"><option value="reg" ${CMP.mode === 'reg' ? 'selected' : ''}>Regular season</option><option value="po" ${CMP.mode === 'po' ? 'selected' : ''}>Playoffs</option></select>
+      Min starts <input type="number" min="1" max="50" value="${CMP.minStarts}" style="width:64px;${sel}" onchange="CMP.minStarts=Math.max(1,Number(this.value)||5);renderComparePanel()">
+    </div>
+    <div id="cmp-result"></div>`;
+  renderCompareResult();
+}
+function cmpToggleYear(y){ if(CMP.years.has(y)) CMP.years.delete(y); else CMP.years.add(y); renderComparePanel(); }
+function cmpSwap(){ const t = CMP.a; CMP.a = CMP.b; CMP.b = t; renderComparePanel(); }
+function cmpShare(btn){
+  cmpWriteHash();
+  const done = () => { btn.innerHTML = '<i class="ti ti-check" style="margin-right:6px;"></i>Copied'; setTimeout(() => btn.innerHTML = '<i class="ti ti-link" style="margin-right:6px;"></i>Share', 1500); };
+  if(navigator.clipboard) navigator.clipboard.writeText(location.href).then(done); else done();
+}
+let _cmpHits = {a: [], b: []}, _cmpHi = {a: 0, b: 0};
+function cmpType(side){
+  const q = normalizeNameForMatch(document.getElementById(`cmp-in-${side}`).value);
+  const list = document.getElementById(`cmp-list-${side}`);
+  if(!q){ list.style.display = 'none'; return; }
+  _cmpHits[side] = cmpPool().filter(p => p.norm.includes(q)).slice(0, 8);
+  _cmpHi[side] = 0;
+  cmpDrawList(side);
+}
+function cmpDrawList(side){
+  const list = document.getElementById(`cmp-list-${side}`), hits = _cmpHits[side];
+  if(!hits.length){ list.innerHTML = '<div style="padding:9px 12px;color:var(--text-faint);font-size:12.5px;">No players found.</div>'; list.style.display = 'block'; return; }
+  list.innerHTML = hits.map((p, i) => `<div onmousedown="cmpChoose('${side}','${p.pid}')" style="padding:8px 12px;font-size:13px;cursor:pointer;display:flex;justify-content:space-between;gap:10px;${i === _cmpHi[side] ? 'background:var(--bg-hover);' : ''}"><span>${p.name}</span><span style="color:var(--text-faint);font-size:11.5px;">${p.pos || '\u2014'} \u00b7 ${p.starts} starts</span></div>`).join('');
+  list.style.display = 'block';
+}
+function cmpKey(e, side){
+  const hits = _cmpHits[side], list = document.getElementById(`cmp-list-${side}`);
+  if(list.style.display === 'none') return;
+  if(e.key === 'ArrowDown'){ _cmpHi[side] = Math.min(hits.length - 1, _cmpHi[side] + 1); cmpDrawList(side); e.preventDefault(); }
+  else if(e.key === 'ArrowUp'){ _cmpHi[side] = Math.max(0, _cmpHi[side] - 1); cmpDrawList(side); e.preventDefault(); }
+  else if(e.key === 'Enter'){ if(hits[_cmpHi[side]]) cmpChoose(side, hits[_cmpHi[side]].pid); e.preventDefault(); }
+  else if(e.key === 'Escape'){ list.style.display = 'none'; }
+}
+function cmpChoose(side, pid){ CMP[side] = pid; renderComparePanel(); }
+
+function renderCompareResult(){
+  const box = document.getElementById('cmp-result'); if(!box) return;
+  cmpWriteHash();
+  if(!CMP.a || !CMP.b){ box.innerHTML = `<div class="empty-state"><i class="ti ti-arrows-left-right"></i>Pick two players to compare them side by side.</div>`; return; }
+  const f = {years: CMP.years, mode: CMP.mode};
+  const A = cmpStats(CMP.a, f), B = cmpStats(CMP.b, f);
+  const small = A.starts < CMP.minStarts || B.starts < CMP.minStarts;
+  const num = (v, d = 1) => v == null ? '\u2014' : fmtNum(v, d);
+  const pc = v => v == null ? '\u2014' : (v * 100).toFixed(0) + '%';
+  const rows = [
+    ['Primary position', s => s.pos || '\u2014', null, null],
+    ['Starts', s => String(s.starts), s => s.starts, 1],
+    ['Total points', s => num(s.total, 0), s => s.total, 1],
+    ['Avg per start', s => num(s.avg), s => s.avg, 1],
+    ['High', s => num(s.high), s => s.high, 1],
+    ['Low', s => num(s.low), s => s.low, 1],
+    ['Boom starts', s => s.boom == null ? '\u2014' : `${s.boom} (${pc(s.boomRate)})`, s => s.boomRate, 1],
+    ['Bust starts', s => s.bust == null ? '\u2014' : `${s.bust} (${pc(s.bustRate)})`, s => s.bustRate, -1],
+    [CMP.mode === 'po' ? 'Playoff W-L' : 'Reg season W-L', s => recStr(s.rec), null, null],
+    ['Win % (lineups he started in)', s => pctStr(s.rec.pct), s => s.rec.pct, 1]
+  ];
+  const better = (get, dir, X, Y) => { if(small || !get) return null; const x = get(X), y = get(Y); if(x == null || y == null || x === y) return null; return (x - y) * dir > 0; };
+  const colHead = s => `<div style="text-align:center;"><div class="player-link" style="font-family:var(--font-display);font-weight:700;font-size:19px;cursor:pointer;" onclick="openPlayerModal('${s.pid}')">${s.name}</div><div style="color:var(--accent);font-size:12px;">${s.pos || '\u2014'} \u00b7 ${s.team || 'FA'}</div></div>`;
+  const cell = (txt, win) => `<td style="text-align:center;font-family:var(--font-mono);${win ? 'background:rgba(63,182,115,0.16);color:var(--good);font-weight:700;' : ''}">${txt}</td>`;
+  const thTxt = s => s.th ? `boom \u2265 ${s.th[0].toFixed(1)}, bust < ${s.th[1].toFixed(1)}` : 'no thresholds';
+  box.innerHTML = `
+    ${small ? `<div class="card" style="margin-bottom:14px;font-size:13px;border-color:var(--accent-dim);"><i class="ti ti-alert-triangle" style="color:var(--accent);margin-right:6px;"></i>Small sample: ${A.starts < CMP.minStarts ? `${A.name} has ${A.starts}` : ''}${A.starts < CMP.minStarts && B.starts < CMP.minStarts ? ' and ' : ''}${B.starts < CMP.minStarts ? `${B.name} has ${B.starts}` : ''} start${(A.starts < CMP.minStarts ? A.starts : B.starts) === 1 ? '' : 's'} under these filters (minimum ${CMP.minStarts}), so no winner is highlighted.</div>` : ''}
+    <div class="card"><table class="data-table"><thead><tr><th></th><th>${colHead(A)}</th><th>${colHead(B)}</th></tr></thead><tbody>
+    ${rows.map(([label, fmt, get, dir]) => { const w = get ? better(get, dir, A, B) : null; return `<tr><td style="color:var(--text-dim);">${label}</td>${cell(fmt(A), w === true)}${cell(fmt(B), w === false)}</tr>`; }).join('')}
+    </tbody></table></div>
+    <div style="color:var(--text-faint);font-size:11.5px;margin-top:10px;line-height:1.5;">Boom and bust use each player's own position thresholds (top and bottom 20% of all starts at that primary position; ${A.pos || '?'}: ${thTxt(A)}; ${B.pos || '?'}: ${thTxt(B)}), even for starts in a UT slot. W-L is the record of the fantasy lineups he started in, not his NBA team's. ${CMP.mode === 'po' ? 'Playoffs count real bracket games only.' : 'Unverified weeks are excluded.'}</div>`;
+}
+
+
 const RENDER_FNS = {
   dashboard: renderDashboard,
   recap: renderRecapPanel,
@@ -2489,6 +2654,7 @@ const RENDER_FNS = {
   matchups: renderMatchupsPanel,
   formations: renderFormationsPanel,
   positionscoring: renderPositionScoringPanel,
+  compare: renderComparePanel,
   search: renderSearch
 };
 
@@ -3085,6 +3251,8 @@ function renderMyScoringPanel(){
           <th onclick="sortMyScoringTable('starts')">Starts</th>
           <th onclick="sortMyScoringTable('avg')">Avg</th>
           <th onclick="sortMyScoringTable('best')">Best</th>
+          <th style="cursor:default;" title="Record of YOUR lineups with him starting (regular season, verified weeks)">Reg W-L</th>
+          <th onclick="sortMyScoringTable('wpct')" title="Win % of your lineups he started in">Win %</th>
           <th style="cursor:default;" title="All-time career rank change vs. the most recently loaded week">vs Last Wk</th>
         </tr></thead>
         <tbody id="myscoring-table-body"></tbody>
@@ -3105,8 +3273,9 @@ function renderMyScoringTableBody(){
   const starters = DB.allStarters.filter(s => s.managerKey === DB.myManagerKey);
   const agg = {};
   starters.forEach(s => {
-    if(!agg[s.pid]) agg[s.pid] = {pid:s.pid, starts:0, total:0, best:0};
+    if(!agg[s.pid]) agg[s.pid] = {pid:s.pid, starts:0, total:0, best:0, w:0, l:0, t:0};
     agg[s.pid].starts++;
+    { const res = starterResult(s); if(res === 'W') agg[s.pid].w++; else if(res === 'L') agg[s.pid].l++; else if(res === 'T') agg[s.pid].t++; }
     agg[s.pid].total += (s.points || 0);
     if((s.points || 0) > agg[s.pid].best) agg[s.pid].best = s.points || 0;
   });
@@ -3114,7 +3283,7 @@ function renderMyScoringTableBody(){
   let rows = Object.values(agg).map(p => {
     const meta = DB.playerMeta[p.pid] || {};
     const positions = getPlayerPositions(p.pid, CURRENT_SEASON);
-    return {...p, name: meta.name || `Player ${p.pid}`, positions, avg: p.starts ? p.total/p.starts : 0};
+    return {...p, name: meta.name || `Player ${p.pid}`, positions, avg: p.starts ? p.total/p.starts : 0, wpct: (p.w+p.l+p.t) ? (p.w+0.5*p.t)/(p.w+p.l+p.t) : -1};
   });
 
   if(search) rows = rows.filter(r => normalizeNameForMatch(r.name).includes(search));
@@ -3123,13 +3292,13 @@ function renderMyScoringTableBody(){
   const dir = myScoringSort.dir;
   const sf = {
     total:(a,b)=>(a.total-b.total)*dir, starts:(a,b)=>(a.starts-b.starts)*dir,
-    avg:(a,b)=>(a.avg-b.avg)*dir, best:(a,b)=>(a.best-b.best)*dir
+    avg:(a,b)=>(a.avg-b.avg)*dir, best:(a,b)=>(a.best-b.best)*dir, wpct:(a,b)=>(a.wpct-b.wpct)*dir
   };
   rows.sort(sf[myScoringSort.col] || sf.total);
 
   const {deltas} = computeAllTimeRankDeltas();
 
-  if(!rows.length){ body.innerHTML = `<tr><td colspan="8" style="text-align:center;color:var(--text-faint);padding:24px;">No starters found.</td></tr>`; return; }
+  if(!rows.length){ body.innerHTML = `<tr><td colspan="10" style="text-align:center;color:var(--text-faint);padding:24px;">No starters found.</td></tr>`; return; }
 
   body.innerHTML = rows.map((r,i) => `<tr>
     <td style="color:var(--text-faint);">${i+1}</td>
@@ -3139,6 +3308,8 @@ function renderMyScoringTableBody(){
     <td>${r.starts}</td>
     <td>${fmtNum(r.avg)}</td>
     <td>${fmtNum(r.best)}</td>
+    <td style="color:var(--text-dim);">${r.w+r.l+r.t ? `${r.w}\u2013${r.l}${r.t ? '\u2013'+r.t : ''}` : '\u2014'}</td>
+    <td>${r.wpct < 0 ? '\u2014' : (r.wpct*100).toFixed(0)+'%'}</td>
     <td>${renderRankDeltaCell(deltas[r.pid])}</td>
   </tr>`).join('');
 }
@@ -3649,6 +3820,8 @@ function renderPlayersPanel(){
           <th onclick="sortPlayersTable('starts')" class="${playersSort.col==='starts'?'sorted':''}">Starts <span class="sort-arrow">${playersSort.col==='starts'?(playersSort.dir===-1?'↓':'↑'):''}</span></th>
           <th onclick="sortPlayersTable('avg')" class="${playersSort.col==='avg'?'sorted':''}">Avg <span class="sort-arrow">${playersSort.col==='avg'?(playersSort.dir===-1?'↓':'↑'):''}</span></th>
           <th onclick="sortPlayersTable('best')" class="${playersSort.col==='best'?'sorted':''}">Best <span class="sort-arrow">${playersSort.col==='best'?(playersSort.dir===-1?'↓':'↑'):''}</span></th>
+          <th style="cursor:default;" title="Record of the fantasy lineups he started in (regular season, verified weeks)">Reg W-L</th>
+          <th onclick="sortPlayersTable('wpct')" class="${playersSort.col==='wpct'?'sorted':''}" title="Win % of the lineups he started in">Win % <span class="sort-arrow">${playersSort.col==='wpct'?(playersSort.dir===-1?'↓':'↑'):''}</span></th>
           <th style="cursor:default;" title="All-time career rank change vs. the week before the selected week">vs Prev Wk</th>
         </tr></thead>
         <tbody id="players-table-body"></tbody>
@@ -3729,8 +3902,9 @@ function renderPlayersTableBody(){
 
   const agg = {};
   starters.forEach(s => {
-    if(!agg[s.pid]) agg[s.pid] = {pid:s.pid, starts:0, total:0, best:0};
+    if(!agg[s.pid]) agg[s.pid] = {pid:s.pid, starts:0, total:0, best:0, w:0, l:0, t:0};
     agg[s.pid].starts++;
+    { const res = starterResult(s); if(res === 'W') agg[s.pid].w++; else if(res === 'L') agg[s.pid].l++; else if(res === 'T') agg[s.pid].t++; }
     agg[s.pid].total += (s.points || 0);
     if((s.points || 0) > agg[s.pid].best) agg[s.pid].best = s.points || 0;
   });
@@ -3738,7 +3912,7 @@ function renderPlayersTableBody(){
   let rows = Object.values(agg).map(p => {
     const meta = DB.playerMeta[p.pid] || {};
     const positions = getPlayerPositions(p.pid, selected === 'all' ? CURRENT_SEASON : selected);
-    return {...p, name: meta.name || `Player ${p.pid}`, teamAbbr: meta.teamAbbr || '', positions, avg: p.starts ? p.total/p.starts : 0};
+    return {...p, name: meta.name || `Player ${p.pid}`, teamAbbr: meta.teamAbbr || '', positions, avg: p.starts ? p.total/p.starts : 0, wpct: (p.w+p.l+p.t) ? (p.w+0.5*p.t)/(p.w+p.l+p.t) : -1};
   });
 
   if(search) rows = rows.filter(r => normalizeNameForMatch(r.name).includes(search));
@@ -3749,14 +3923,15 @@ function renderPlayersTableBody(){
     total:(a,b)=>(a.total-b.total)*dir,
     starts:(a,b)=>(a.starts-b.starts)*dir,
     avg:(a,b)=>(a.avg-b.avg)*dir,
-    best:(a,b)=>(a.best-b.best)*dir
+    best:(a,b)=>(a.best-b.best)*dir,
+    wpct:(a,b)=>(a.wpct-b.wpct)*dir
   };
   rows.sort(sf[playersSort.col] || sf.total);
 
   const deltas = rank.deltas;
 
   if(!rows.length){
-    body.innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--text-faint);padding:24px;">No players found.</td></tr>`;
+    body.innerHTML = `<tr><td colspan="11" style="text-align:center;color:var(--text-faint);padding:24px;">No players found.</td></tr>`;
     const indicator = document.getElementById('players-page-indicator');
     if(indicator) indicator.textContent = 'Page 0 of 0';
     const prevBtn = document.getElementById('players-prev-page'), nextBtn = document.getElementById('players-next-page');
@@ -3786,6 +3961,8 @@ function renderPlayersTableBody(){
     <td>${r.starts}</td>
     <td>${fmtNum(r.avg)}</td>
     <td>${fmtNum(r.best)}</td>
+    <td style="color:var(--text-dim);">${r.w+r.l+r.t ? `${r.w}\u2013${r.l}${r.t ? '\u2013'+r.t : ''}` : '\u2014'}</td>
+    <td>${r.wpct < 0 ? '\u2014' : (r.wpct*100).toFixed(0)+'%'}</td>
     <td>${renderRankDeltaCell(deltas[r.pid])}</td>
   </tr>`).join('');
 }
@@ -5168,8 +5345,9 @@ function buildLeagueContext(){
 
     const pAgg = {};
     DB.allStarters.forEach(s => {
-      if(!pAgg[s.pid]) pAgg[s.pid] = {pts:0, starts:0};
+      if(!pAgg[s.pid]) pAgg[s.pid] = {pts:0, starts:0, w:0, l:0};
       pAgg[s.pid].pts += (s.points||0); pAgg[s.pid].starts++;
+      const r_ = starterResult(s); if(r_ === 'W') pAgg[s.pid].w++; else if(r_ === 'L') pAgg[s.pid].l++;
     });
 
     lines.push('\nTOP 20 PLAYERS BY TOTAL LINEUP POINTS (all-time, starts only):');
@@ -5177,7 +5355,7 @@ function buildLeagueContext(){
       const meta = DB.playerMeta[pid];
       const name = meta ? meta.name : `PID:${pid}`;
       const pos = getPlayerPositions(pid, CURRENT_SEASON)[0] || '?';
-      lines.push(`  ${name} (${pos}): ${d.pts.toFixed(1)} pts in ${d.starts} starts`);
+      lines.push(`  ${name} (${pos}): ${d.pts.toFixed(1)} pts in ${d.starts} starts, lineups he started in went ${d.w}-${d.l}`);
     });
 
     lines.push('\nPLAYER-MANAGER HISTORY (top 5 players per manager by points):');
@@ -5662,6 +5840,9 @@ function openPlayerModal(pid){
     bySeason[s.year].managers.add((getManager(s.managerKey)||{}).name || s.managerKey || s.teamName || '?');
   });
 
+  const regRec = wlRecord(all.map(s => ({res: starterResult(s)})));
+  const poStarts = getPlayoffStarters().filter(s => s.pid === pid);
+  const poRec = wlRecord(poStarts.map(s => ({res: starterResult(s)})));
   const awards = computePlayerAwards(pid);
   const acq = getPlayerAcquisition(pid);
   const trades = DB.transactions.filter(t => Object.keys(t.adds||{}).includes(pid)).sort((a,b) => b.year-a.year || b.week-a.week);
@@ -5714,6 +5895,20 @@ function openPlayerModal(pid){
         <div style="font-size:19px;font-weight:700;color:var(--accent);">${overallRk?'#'+overallRk:'—'}</div>
       </div>
     </div>
+
+    <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-bottom:16px;">
+      <div class="card" style="padding:10px;text-align:center;">
+        <div style="font-size:9.5px;color:var(--text-faint);text-transform:uppercase;letter-spacing:.05em;">Reg Season W-L</div>
+        <div style="font-size:19px;font-weight:700;color:var(--accent);">${recStr(regRec)}</div>
+        <div style="font-size:11px;color:var(--text-faint);">${pctStr(regRec.pct)} \u00b7 lineups he started in</div>
+      </div>
+      <div class="card" style="padding:10px;text-align:center;">
+        <div style="font-size:9.5px;color:var(--text-faint);text-transform:uppercase;letter-spacing:.05em;">Playoff W-L</div>
+        <div style="font-size:19px;font-weight:700;color:var(--accent);">${recStr(poRec)}</div>
+        <div style="font-size:11px;color:var(--text-faint);">${pctStr(poRec.pct)}</div>
+      </div>
+    </div>
+    <button class="sb-btn" style="width:auto;padding:6px 12px;margin-bottom:14px;" onclick="cmpFrom('${pid}')"><i class="ti ti-arrows-left-right" style="margin-right:6px;"></i>Compare</button>
 
     ${acq ? `<div class="card" style="margin-bottom:12px;">
       <div style="font-size:10.5px;color:var(--text-faint);text-transform:uppercase;letter-spacing:.05em;margin-bottom:4px;">Acquired via</div>
@@ -5770,6 +5965,7 @@ function openPlayerModal(pid){
                   <th style="padding:6px 12px;text-align:left;font-weight:600;">Week</th>
                   <th style="padding:6px 12px;text-align:left;font-weight:600;">Points</th>
                   <th style="padding:6px 12px;text-align:left;font-weight:600;">Opponent</th>
+                  <th style="padding:6px 12px;text-align:left;font-weight:600;">Result</th>
                   <th style="padding:6px 12px;text-align:left;font-weight:600;">Started By</th>
                 </tr></thead>
                 <tbody>${games.map(g => {
@@ -5779,6 +5975,7 @@ function openPlayerModal(pid){
                     <td style="padding:5px 12px;">Wk ${g.week}</td>
                     <td style="padding:5px 12px;font-family:var(--font-mono);">${fmtNum(g.points)}</td>
                     <td style="padding:5px 12px;">vs ${oppName}</td>
+                    <td style="padding:5px 12px;">${resBadge(starterResult(g))}</td>
                     <td style="padding:5px 12px;color:var(--text-dim);">${(getManager(g.managerKey)||{}).name || g.managerKey || '?'}</td>
                   </tr>`;
                 }).join('')}</tbody>
@@ -5788,8 +5985,18 @@ function openPlayerModal(pid){
         }).join('')}</tbody>
       </table>
     </div>
+    ${poStarts.length ? `<div style="margin-top:16px;">
+      <div style="font-size:10.5px;color:var(--text-faint);text-transform:uppercase;letter-spacing:.05em;margin-bottom:8px;">Playoff Games (record kept separate)</div>
+      <table class="data-table" style="font-size:12px;"><thead><tr><th>Season</th><th>Round wk</th><th>Points</th><th>Result</th><th>Started By</th></tr></thead><tbody>
+      ${[...poStarts].sort((a,b) => b.year-a.year || a.week-b.week).map(g => `<tr><td>${seasonLabel(g.year)}</td><td>Wk ${g.week}</td><td style="font-family:var(--font-mono);">${fmtNum(g.points)}</td><td>${resBadge(starterResult(g))}</td><td style="color:var(--text-dim);">${(getManager(g.managerKey)||{}).name || g.managerKey || '?'}</td></tr>`).join('')}
+      </tbody></table></div>` : ''}
   `;
   overlay.classList.add('active');
+}
+function resBadge(r){
+  if(!r) return '<span style="color:var(--text-faint);">\u2014</span>';
+  const c = r === 'W' ? 'var(--good)' : r === 'L' ? 'var(--bad)' : 'var(--text-dim)';
+  return `<span style="display:inline-block;min-width:18px;text-align:center;padding:1px 6px;border-radius:4px;font-size:11px;font-weight:700;color:${c};border:1px solid ${c};">${r}</span>`;
 }
 document.getElementById('modal-close').addEventListener('click', () => {
   document.getElementById('modal-overlay').classList.remove('active');
@@ -5833,6 +6040,7 @@ async function startArchiveLoad(guest=false){
     document.getElementById('setup').style.display = 'none';
     document.getElementById('app').style.display = 'flex';
     renderAll();
+    handleDeepLink();
   }catch(e){
     console.error('Data load failed:', e);
     setSetupStatus('Error loading the archive: ' + e.message, true);
