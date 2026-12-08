@@ -1997,10 +1997,11 @@ const DEFAULT_SLOTS = ['PG','SG','G','SF','PF','F','C','UTIL','UTIL','UTIL'];
 const ERAS = [];
 // One "Include <manager>" checkbox per key listed here (unchecking removes that manager from tables and league averages).
 const EXCLUDABLE_MANAGERS = [];
-const FILT = { years:new Set(), mode:'reg', excluded:new Set() }; // shared by both pages; empty years = all seasons
+const INACTIVE_MANAGERS = ['sdenniso','turkmommy','lanceesposito']; // Stanley, Jon, Lance
+const FILT = { years:new Set(), mode:'reg', excluded:new Set(), activeOnly:false }; // shared by both pages; empty years = all seasons
 let FILT_RERENDER = null;
 const FM = { minSample:5, sortCol:'n', sortDir:-1, mgr:null, top:'6' };
-const PS = { metric:'pg', utMode:'own', drill:null };
+const PS = { metric:'pg', utMode:'own', basis:'primary', drill:null };
 
 function normSlot(s){
   if(!s) return null;
@@ -2158,7 +2159,7 @@ function allTeamWeeks(){
 }
 function buildTeamWeeks(years, mode){
   const ys = new Set([...(years || [])].map(Number));
-  return allTeamWeeks().filter(g => (ys.size === 0 || ys.has(g.year)) && (mode === 'both' || (mode === 'po') === g.po) && !FILT.excluded.has(g.mgr));
+  return allTeamWeeks().filter(g => (ys.size === 0 || ys.has(g.year)) && (mode === 'both' || (mode === 'po') === g.po) && !FILT.excluded.has(g.mgr) && !(FILT.activeOnly && INACTIVE_MANAGERS.includes(g.mgr)));
 }
 function curTeamWeeks(){ return buildTeamWeeks(FILT.years, FILT.mode); }
 
@@ -2178,6 +2179,7 @@ function filtBarHTML(){
         <option value="both" ${FILT.mode === 'both' ? 'selected' : ''}>Regular season + playoffs</option>
         <option value="po" ${FILT.mode === 'po' ? 'selected' : ''}>Playoffs only</option>
       </select>
+      <div class="yr-chip ${FILT.activeOnly ? 'active' : ''}" onclick="FILT.activeOnly=!FILT.activeOnly;FILT_RERENDER()" title="Hides ${INACTIVE_MANAGERS.map(mgrName).join(', ')} from tables, averages and ranks">Active managers only</div>
       ${ERAS.map((e, i) => `<div class="yr-chip ${eraActive(e) ? 'active' : ''}" onclick="filtEra(${i})">${e.label}</div>`).join('')}
       ${EXCLUDABLE_MANAGERS.map(k => `<label style="font-size:12.5px;color:var(--text-dim);display:flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" ${FILT.excluded.has(k) ? '' : 'checked'} onchange="filtIncl('${k}',this.checked)">Include ${mgrName(k)}</label>`).join('')}
     </div>`;
@@ -2222,6 +2224,9 @@ function renderFormationsPanel(){
 
   let html = provisionalNoticeHTML() + filtBarHTML();
   if(!tws.length){ el.innerHTML = html + `<div class="empty-state"><i class="ti ti-layout-grid"></i>No lineups match these filters.</div>`; return; }
+  html += PS.basis === 'primary' ? `<div style="color:var(--text-faint);font-size:12px;margin-bottom:12px;line-height:1.5;"><b>*SG caveat:</b> very few players are listed with SG as their primary position in Sleeper (most guards list PG first), so SG is understated and PG overstated here. Treat SG numbers as 'primary SGs only', not as how well a team used shooting guards. Try the split or slot basis for a fairer SG view.</div>`
+    : PS.basis === 'split' ? `<div style="color:var(--text-faint);font-size:12px;margin-bottom:12px;line-height:1.5;"><b>Split basis:</b> each start's points are divided evenly among the player's listed positions (a PG/SG counts half to each), so SG is no longer understated. It's an approximation: the real split depends on how he played. Start counts can be fractional.</div>`
+    : `<div style="color:var(--text-faint);font-size:12px;margin-bottom:12px;line-height:1.5;"><b>Slot basis:</b> points are credited to the lineup slot the player filled (PG, SG, G, SF, PF, F, C, UT), regardless of his own position. It shows how well each team filled each slot, not what kind of players it started.</div>`;
   html += `<div style="color:var(--text-faint);font-size:12px;margin-bottom:14px;line-height:1.5;">${comp.length.toLocaleString()} complete lineups used${omitted ? `, ${omitted.toLocaleString()} omitted (empty slot or unrecognized position)` : ''}. Formation = starters by primary position (first listed Sleeper position), PG-SG-SF-PF-C. About ${multi}% of starts are multi-position players, so the primary position is a simplification.</div>`;
 
   // League-wide table
@@ -2284,7 +2289,7 @@ function renderFormationsPanel(){
   // By number of starters
   html += fmSecTitle('By number of starters', 'Avg points and win % when a lineup starts N players at a position (hover a cell for the sample size).');
   html += `<div style="overflow-x:auto;"><table class="data-table"><thead><tr><th>Position</th>${[0, 1, 2, 3, 4, '5+'].map(k => `<th style="text-align:center;">${k}</th>`).join('')}</tr></thead><tbody>
-    ${FM_POS.map(p => `<tr><td><b>${p}</b></td>${[0, 1, 2, 3, 4, 5].map(k => {
+    ${FM_POS.map(p => `<tr><td><b>${p}${p === 'SG' ? '*' : ''}</b></td>${[0, 1, 2, 3, 4, 5].map(k => {
       const a = aggTW(comp.filter(g => k === 5 ? g.cnt[p] >= 5 : g.cnt[p] === k));
       return a.n ? `<td style="text-align:center;" title="${a.n} team-weeks">${fmtNum(a.avg)}<div style="font-size:11px;color:var(--text-faint);">${pctStr(a.pct)}</div></td>` : `<td style="text-align:center;color:var(--text-faint);">—</td>`;
     }).join('')}</tr>`).join('')}</tbody></table></div>`;
@@ -2337,11 +2342,11 @@ function utSectionHTML(tws){
 }
 function playerAggRows(starts){
   const m = {};
-  starts.forEach(s => { const a = m[s.pid] = m[s.pid] || {pid: s.pid, starts: 0, total: 0}; a.starts++; a.total += (s.points || 0); });
+  starts.forEach(s => { const a = m[s.pid] = m[s.pid] || {pid: s.pid, starts: 0, total: 0}; a.starts += (s._w == null ? 1 : s._w); a.total += (s.points || 0); });
   return Object.values(m).map(a => ({...a, avg: a.total / a.starts, name: (DB.playerMeta[a.pid] || {}).name || `Player ${a.pid}`}));
 }
 function playerTableHTML(rows){
-  return `<table class="data-table" style="font-size:12.5px;"><thead><tr><th>Player</th><th>Starts</th><th>Total</th><th>Avg</th></tr></thead><tbody>${rows.map(r => `<tr><td><span class="player-link" onclick="openPlayerModal('${r.pid}');return false;">${r.name}</span></td><td>${r.starts}</td><td>${fmtNum(r.total)}</td><td>${fmtNum(r.avg)}</td></tr>`).join('')}</tbody></table>`;
+  return `<table class="data-table" style="font-size:12.5px;"><thead><tr><th>Player</th><th>Starts</th><th>Total</th><th>Avg</th></tr></thead><tbody>${rows.map(r => `<tr><td><span class="player-link" onclick="openPlayerModal('${r.pid}');return false;">${r.name}</span></td><td>${Number.isInteger(r.starts) ? r.starts : r.starts.toFixed(1)}</td><td>${fmtNum(r.total)}</td><td>${fmtNum(r.avg)}</td></tr>`).join('')}</tbody></table>`;
 }
 function utDrill(k){
   const starts = []; curTeamWeeks().filter(g => g.mgr === k).forEach(g => g.starters.forEach(s => { if(slotOf(s) === 'UTIL') starts.push(s); }));
@@ -2350,10 +2355,23 @@ function utDrill(k){
 }
 
 // ---------- Position Scoring page ----------
-function psCol(s){
-  if(PS.utMode === 'own' && slotOf(s) === 'UTIL') return 'UT';
+const PS_SLOT_COLS = ['PG','SG','G','SF','PF','F','C','UT'];
+// Which column(s) a start counts toward, with a weight (weights of one start always sum to 1,
+// so columns still reconcile to Total in every basis).
+function psAttribs(s){
+  const sl = slotOf(s);
+  if(PS.basis === 'slot'){
+    const c = sl === 'UTIL' ? 'UT' : sl;
+    return [[c && PS_SLOT_COLS.includes(c) ? c : 'Other', 1]];
+  }
+  if(PS.utMode === 'own' && sl === 'UTIL') return [['UT', 1]];
+  if(PS.basis === 'split'){
+    const ps = (getPlayerPositions(s.pid, s.year) || []).filter(p => FM_POS.includes(p));
+    if(ps.length) return ps.map(p => [p, 1 / ps.length]);
+    return [['Other', 1]];
+  }
   const p = posOf(s);
-  return p && FM_POS.includes(p) ? p : 'Other';
+  return [[p && FM_POS.includes(p) ? p : 'Other', 1]];
 }
 function renderPositionScoringPanel(){
   FILT_RERENDER = renderPositionScoringPanel;
@@ -2367,12 +2385,13 @@ function renderPositionScoringPanel(){
     const m = by[g.mgr] = by[g.mgr] || {games: 0, cells: {}, total: 0, totalStarts: 0};
     m.games++;
     g.starters.forEach(s => {
-      const c = psCol(s), cell = m.cells[c] = m.cells[c] || {pts: 0, starts: 0};
-      cell.pts += (s.points || 0); cell.starts++; m.total += (s.points || 0); m.totalStarts++;
+      psAttribs(s).forEach(([c, w]) => { const cell = m.cells[c] = m.cells[c] || {pts: 0, starts: 0}; cell.pts += (s.points || 0) * w; cell.starts += w; });
+      m.total += (s.points || 0); m.totalStarts++;
     });
   });
   const hasOther = Object.values(by).some(m => m.cells.Other);
-  const cols = [...FM_POS, ...(PS.utMode === 'own' ? ['UT'] : []), ...(hasOther ? ['Other'] : []), 'Total'];
+  const baseCols = PS.basis === 'slot' ? PS_SLOT_COLS : [...FM_POS, ...(PS.utMode === 'own' ? ['UT'] : [])];
+  const cols = [...baseCols, ...(hasOther ? ['Other'] : []), 'Total'];
   const val = (m, c) => {
     const cell = c === 'Total' ? {pts: m.total, starts: m.totalStarts} : (m.cells[c] || {pts: 0, starts: 0});
     if(PS.metric === 'pg') return m.games ? cell.pts / m.games : null;
@@ -2398,9 +2417,16 @@ function renderPositionScoringPanel(){
       <option value="ps" ${PS.metric === 'ps' ? 'selected' : ''}>Points per start</option>
       <option value="tot" ${PS.metric === 'tot' ? 'selected' : ''}>Total points</option>
       <option value="share" ${PS.metric === 'share' ? 'selected' : ''}>Share of team scoring</option></select>
-    <select style="${sel}" onchange="PS.utMode=this.value;PS.drill=null;renderPositionScoringPanel()">
+    <select style="${sel}" onchange="PS.basis=this.value;PS.drill=null;renderPositionScoringPanel()" title="How a start is assigned to a position column">
+      <option value="primary" ${PS.basis === 'primary' ? 'selected' : ''}>Basis: primary position</option>
+      <option value="split" ${PS.basis === 'split' ? 'selected' : ''}>Basis: split evenly across eligible positions</option>
+      <option value="slot" ${PS.basis === 'slot' ? 'selected' : ''}>Basis: lineup slot filled</option></select>
+    <select style="${sel}" ${PS.basis === 'slot' ? 'disabled' : ''} onchange="PS.utMode=this.value;PS.drill=null;renderPositionScoringPanel()">
       <option value="own" ${PS.utMode === 'own' ? 'selected' : ''}>UT slot points in their own UT column</option>
       <option value="pos" ${PS.utMode === 'pos' ? 'selected' : ''}>UT slot points credited to the player's position</option></select></div>`;
+  html += PS.basis === 'primary' ? `<div style="color:var(--text-faint);font-size:12px;margin-bottom:12px;line-height:1.5;"><b>*SG caveat:</b> very few players are listed with SG as their primary position in Sleeper (most guards list PG first), so SG is understated and PG overstated here. Treat SG numbers as 'primary SGs only', not as how well a team used shooting guards. Try the split or slot basis for a fairer SG view.</div>`
+    : PS.basis === 'split' ? `<div style="color:var(--text-faint);font-size:12px;margin-bottom:12px;line-height:1.5;"><b>Split basis:</b> each start's points are divided evenly among the player's listed positions (a PG/SG counts half to each), so SG is no longer understated. It's an approximation: the real split depends on how he played. Start counts can be fractional.</div>`
+    : `<div style="color:var(--text-faint);font-size:12px;margin-bottom:12px;line-height:1.5;"><b>Slot basis:</b> points are credited to the lineup slot the player filled (PG, SG, G, SF, PF, F, C, UT), regardless of his own position. It shows how well each team filled each slot, not what kind of players it started.</div>`;
   html += `<div style="color:var(--text-faint);font-size:12px;margin-bottom:12px;line-height:1.5;">${PS.utMode === 'own' ? 'A player started in a UT slot counts toward the UT column, not his own position column, so the columns add up to Total without double counting.' : 'Every start is credited to the player’s own position (no UT column); the position columns add up to Total.'} Cells are shaded by z-score against the league column average (teal above, crimson below); the small number is the rank.</div>`;
 
   const me = DB.myManagerKey && by[DB.myManagerKey] ? DB.myManagerKey : null;
@@ -2411,7 +2437,7 @@ function renderPositionScoringPanel(){
       html += `<div class="card" style="margin-bottom:14px;font-size:13.5px;"><b>${mgrName(me)}</b> is ${fmOrd(worst.r)} of ${mk.length} at ${worst.c}${best.c !== worst.c ? ` and ${fmOrd(best.r)} at ${best.c}` : ''}${rank(me, 'Total') ? `, and ${fmOrd(rank(me, 'Total'))} overall` : ''}.</div>`;
     }
   }
-  html += `<div style="overflow-x:auto;"><table class="data-table"><thead><tr><th>Manager</th>${cols.map(c => `<th style="text-align:center;">${c}</th>`).join('')}</tr></thead><tbody>
+  html += `<div style="overflow-x:auto;"><table class="data-table"><thead><tr><th>Manager</th>${cols.map(c => `<th style="text-align:center;">${c}${c === 'SG' && PS.basis === 'primary' ? '*' : ''}</th>`).join('')}</tr></thead><tbody>
     ${order.map(k => `<tr style="${k === me ? 'outline:1px solid var(--accent);outline-offset:-1px;' : ''}"><td style="${k === me ? 'color:var(--accent);font-weight:700;' : ''}">${mgrName(k)}</td>
       ${cols.map(c => { const v = val(by[k], c), s = stat[c], z = v == null || !s.sd ? 0 : Math.max(-2, Math.min(2, (v - s.mean) / s.sd));
         return `<td style="text-align:center;cursor:pointer;${heatBg(z)}" onclick="psDrillOpen('${k}','${c}')"><div style="font-family:var(--font-mono);">${fmtV(v)}</div><div style="font-size:10.5px;color:var(--text-dim);">${rank(k, c) || '—'}</div></td>`; }).join('')}</tr>`).join('')}
@@ -2424,7 +2450,11 @@ function psDrillOpen(k, c){ PS.drill = {k, c}; psRenderDrill(); const d = docume
 function psRenderDrill(){
   const d = document.getElementById('ps-drill'); if(!d || !PS.drill) return;
   const {k, c} = PS.drill;
-  const starts = []; curTeamWeeks().filter(g => g.mgr === k).forEach(g => g.starters.forEach(s => { if(c === 'Total' || psCol(s) === c) starts.push(s); }));
+  const starts = [];
+  curTeamWeeks().filter(g => g.mgr === k).forEach(g => g.starters.forEach(s => {
+    if(c === 'Total'){ starts.push({pid: s.pid, points: s.points, _w: 1}); return; }
+    psAttribs(s).forEach(([col, w]) => { if(col === c) starts.push({pid: s.pid, points: (s.points || 0) * w, _w: w}); });
+  }));
   const rows = playerAggRows(starts);
   const top = [...rows].sort((a, b) => b.total - a.total).slice(0, 8);
   const pool = rows.filter(r => r.starts >= 3), lowPool = pool.length >= 3 ? pool : rows;
