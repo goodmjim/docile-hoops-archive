@@ -467,6 +467,7 @@ table.data-table tbody tr:hover{background:var(--bg-hover);}
       <button class="sb-btn" onclick="doRefresh()" title="Refresh data"><i class="ti ti-refresh"></i></button>
       <button class="sb-btn" onclick="exportSnapshot()" title="Export snapshots"><i class="ti ti-download"></i></button>
       <button class="sb-btn" onclick="goBack()" title="Back to sign-in"><i class="ti ti-arrow-left"></i></button>
+      <button class="sb-btn" id="dq-btn" onclick="openDataCheck()" title="Data check" style="display:none;position:relative;"><i class="ti ti-shield-check"></i><span id="dq-count" style="position:absolute;top:-4px;right:-4px;min-width:15px;height:15px;border-radius:8px;background:var(--accent);color:#000;font-size:9.5px;font-weight:700;display:flex;align-items:center;justify-content:center;padding:0 3px;"></span></button>
     </div>
   </nav>
 
@@ -476,6 +477,7 @@ table.data-table tbody tr:hover{background:var(--bg-hover);}
       <div class="mark" style="display:flex;align-items:center;gap:8px;font-family:var(--font-display);font-weight:700;font-size:16px;">
         <i class="ti ti-ball-basketball" style="color:var(--accent);"></i>Docile Fellowship
       </div>
+      <button class="sb-btn" id="dq-btn-m" onclick="openDataCheck()" title="Data check" style="display:none;margin-left:auto;"><i class="ti ti-shield-check"></i></button>
     </div>
 
     <div id="content"></div>
@@ -659,13 +661,39 @@ const INDIVIDUAL_AWARDS = {
    holds verified lineups per week: { "2026": { "1": { "<managerKey>": {total, starters:[{slot,name,pts}], note?}, "_verified": true } } }.
    Any week present there overrides Sleeper's numbers; its team `total` is authoritative.
    ============================================================ */
+function reportIssue(level, msg){
+  if(!DB.dataIssues.some(i => i.msg === msg)) DB.dataIssues.push({level, msg});
+}
+
+// Cross-checks manual-scores.json against what Sleeper returned, so mistakes surface
+// instead of silently producing wrong numbers.
+function validateManualScores(year){
+  const ms = DB.manualScores && DB.manualScores[year];
+  const season = DB.seasons[year];
+  if(!ms || !season) return;
+  const mgrKeys = Object.values(season.rosterIdToManagerKey);
+  Object.entries(ms).forEach(([week, wk]) => {
+    if(week.startsWith('_') || !wk || typeof wk !== 'object') return;
+    const label = `${seasonLabel(year)} Wk ${week}`;
+    const mus = season.matchupsByWeek[week];
+    if(!mus){ reportIssue('warn', `${label}: in manual-scores.json but Sleeper has no scored matchups for that week.`); return; }
+    Object.keys(wk).filter(k => !k.startsWith('_')).forEach(k => {
+      if(!mgrKeys.includes(k)) reportIssue('error', `${label}: manual-scores.json has "${k}", who isn't a manager in that season.`);
+    });
+    mus.forEach(e => {
+      const k = season.rosterIdToManagerKey[e.roster_id];
+      if(k && wk._verified && !wk[k]) reportIssue('error', `${label}: marked verified but ${(getManager(k)||{}).name || k} has no lineup in manual-scores.json.`);
+    });
+  });
+}
+
 async function loadManualScores(){
   try{
     const res = await fetch('manual-scores.json', {cache:'no-store'});
-    if(!res.ok) return {};
+    if(!res.ok){ reportIssue('error', `manual-scores.json could not be loaded (HTTP ${res.status}). Verified scores are not being applied.`); return {}; }
     const data = await res.json();
     return data && typeof data === 'object' ? data : {};
-  }catch(e){ return {}; }
+  }catch(e){ reportIssue('error', `manual-scores.json could not be read: ${e.message}. Verified scores are not being applied.`); return {}; }
 }
 
 function manualNameKey(name){
@@ -727,7 +755,16 @@ function applyManualScores(year, week, mu){
       missingIdx.forEach((i,j) => { resolved[i] = leftover[j]; });
       viaPosition = true;
     }
-    unmatched.forEach(n => console.warn(`[Archive] manual-scores: could not match "${n}" for ${key} ${seasonLabel(year)} Wk ${week}${viaPosition ? ' (filled from remaining Sleeper starter)' : ''}`));
+    const who = `${(getManager(key)||{}).name || key}, ${seasonLabel(year)} Wk ${week}`;
+    unmatched.forEach(n => {
+      console.warn(`[Archive] manual-scores: could not match "${n}" for ${key} ${seasonLabel(year)} Wk ${week}${viaPosition ? ' (filled from remaining Sleeper starter)' : ''}`);
+      reportIssue(viaPosition ? 'warn' : 'error', viaPosition
+        ? `${who}: couldn't match "${n}" by name; filled from the remaining Sleeper starter. Check that player.`
+        : `${who}: couldn't match "${n}". Player scores for this team are Sleeper's (team total is verified).`);
+    });
+    if(data.starters.length !== 10) reportIssue('warn', `${who}: ${data.starters.length} starters in manual-scores.json (expected 10).`);
+    const sum = data.starters.reduce((a,st) => a + (st.pts || 0), 0);
+    if(Math.abs(sum - data.total) > 0.05 && !data.note) reportIssue('warn', `${who}: starters add to ${sum.toFixed(2)} but the team total is ${data.total}. Re-check a score or add a note.`);
     entry.custom_points = data.total;
     entry.points = data.total;
     entry._manual = true;
@@ -1854,7 +1891,8 @@ const DB = {
   myManagerKey: null,            // resolved MANAGERS key, or null if unrecognized / guest mode
   seasons: {},                   // DB.seasons[year] = { league, rosters, users, teams, matchupsByWeek, playoffWeekStart }
   allStarters: [],               // FLAT array (mirrors football archive): {pid, week, year, points, teamRosterId, teamName, managerKey}
-  manualScores: {},              // hand-verified lineups from manual-scores.json (see loadManualScores)
+  manualScores: {},
+  dataIssues: [],               // problems found while applying manual-scores.json (shown in the Data Check)              // hand-verified lineups from manual-scores.json (see loadManualScores)
   playerMeta: {},                // DB.playerMeta[pid] = { name, teamAbbr, positionsBySeasonYear:{year:[...]}, ... }
   draftPicks: {},                // DB.draftPicks[year] = [ picks... ]
   startupDraftPicks: [],         // 2020 startup draft picks
@@ -5037,6 +5075,38 @@ function toggleGameLog(rowId, chevronId){
 // Shows exactly what Sleeper returned for both lineups in a matchup: each starter's
 // points, the sum, and Sleeper's own `points` / `custom_points` fields side by side.
 // Handy for checking the archive against the Sleeper app.
+// Data Check: who sees it? Jimmy (commissioner) always, or anyone with ?debug in the URL.
+function dataCheckVisible(){
+  return DB.myManagerKey === 'Goodmjim' || /[?&]debug\b/.test(location.search);
+}
+function updateDataCheckUI(){
+  const n = DB.dataIssues.length, vis = dataCheckVisible();
+  const hasErr = DB.dataIssues.some(i => i.level === 'error');
+  const color = n ? (hasErr ? 'var(--bad)' : 'var(--accent)') : 'var(--text-faint)';
+  const title = n ? `Data check: ${n} issue${n === 1 ? '' : 's'}` : 'Data check: all verified scores matched, no problems';
+  [['dq-btn'],['dq-btn-m']].forEach(([id]) => {
+    const el = document.getElementById(id); if(!el) return;
+    el.style.display = vis ? '' : 'none';
+    el.style.color = color; el.style.opacity = n ? '1' : '0.45'; el.title = title;
+    const ic = el.querySelector('i'); if(ic) ic.className = 'ti ' + (n ? 'ti-alert-triangle' : 'ti-shield-check');
+  });
+  const c = document.getElementById('dq-count');
+  if(c){ c.textContent = n; c.style.display = n ? 'flex' : 'none'; c.style.background = hasErr ? 'var(--bad)' : 'var(--accent)'; }
+}
+function openDataCheck(){
+  const overlay = document.getElementById('modal-overlay');
+  const content = document.getElementById('modal-content');
+  const issues = DB.dataIssues;
+  const text = issues.map(i => `[${i.level}] ${i.msg}`).join('\n');
+  content.innerHTML = `
+    <h3 style="margin-bottom:4px;">Data check</h3>
+    <div style="color:var(--text-faint);font-size:12px;margin-bottom:12px;">Problems found while applying the verified scores (manual-scores.json). Send this list over to troubleshoot.</div>
+    ${issues.length ? issues.map(i => `<div style="display:flex;gap:8px;padding:8px 10px;margin-bottom:6px;border-radius:var(--radius-sm);background:var(--bg-hover);font-size:12.5px;line-height:1.45;">
+      <i class="ti ${i.level === 'error' ? 'ti-alert-circle' : 'ti-alert-triangle'}" style="color:${i.level === 'error' ? 'var(--bad)' : 'var(--accent)'};margin-top:1px;"></i><div>${i.msg}</div></div>`).join('') : '<div style="color:var(--text-dim);">No problems found.</div>'}
+    <button class="sb-btn" style="width:auto;padding:7px 12px;margin-top:8px;" onclick="navigator.clipboard && navigator.clipboard.writeText(${JSON.stringify(text).replace(/"/g,'&quot;')}).then(()=>{this.textContent='Copied'})"><i class="ti ti-copy" style="margin-right:6px;"></i>Copy report</button>`;
+  overlay.classList.add('active');
+}
+
 function openLineupModal(year, week, ra, rb){
   const season = DB.seasons[year];
   const mus = (season && season.matchupsByWeek[week]) || [];
@@ -5287,6 +5357,7 @@ async function startArchiveLoad(guest=false){
 // progress back to the sign-in screen. onProgress(pct, message) fires at each major step.
 async function loadAllData(onProgress = () => {}){
   onProgress(10, 'Loading season data…');
+  DB.dataIssues = [];
   DB.manualScores = await loadManualScores();
   await loadAllSeasons();
 
@@ -5340,10 +5411,12 @@ async function loadAllData(onProgress = () => {}){
     try{
       await loadSeasonScoring(y);
       await loadTransactions(y);
+      validateManualScores(y);
     }catch(e){
       console.warn(`[Archive] Live load failed for ${seasonLabel(y)}:`, e.message);
     }
   }
+  updateDataCheckUI();
   onProgress(100, '');
 }
 
