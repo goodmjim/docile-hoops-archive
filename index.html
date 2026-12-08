@@ -673,7 +673,17 @@ function manualNameKey(name){
     .replace(/[.'\u2019]/g,'').replace(/-/g,' ').split(/\s+/).filter(Boolean)
     .filter(t => !['jr','sr','ii','iii','iv'].includes(t));
   if(toks.length < 2) return null;
-  return {initial: toks[0][0], rest: toks.slice(1).join(' ')};
+  return {initial: toks[0][0], rest: toks.slice(1).join(' '), toks};
+}
+
+// Does a roster player's full name match a screenshot-style name like "K. Towns"?
+// First initial must match; the screenshot surname must equal either everything after the
+// first token, or the final N tokens (covers hyphenated first names like Karl-Anthony Towns).
+function manualNamesMatch(want, have){
+  if(!want || !have || want.initial !== have.initial) return false;
+  if(have.rest === want.rest) return true;
+  const n = want.toks.length - 1;
+  return have.toks.length > n && have.toks.slice(-n).join(' ') === want.rest;
 }
 
 // Tiered match: try the narrowest candidate set first (the API's own starters for that
@@ -684,8 +694,7 @@ function resolveManualPlayer(name, tiers){
   if(!want) return null;
   const matches = ids => ids.filter(pid => {
     const meta = DB.playerMeta[pid]; if(!meta || !meta.name) return false;
-    const k = manualNameKey(meta.name);
-    return k && k.initial === want.initial && k.rest === want.rest;
+    return manualNamesMatch(want, manualNameKey(meta.name));
   });
   if(!Array.isArray(tiers[0])) tiers = [tiers];
   for(const ids of tiers){
@@ -706,23 +715,31 @@ function applyManualScores(year, week, mu){
     const data = key && wk[key];
     if(!data || !Array.isArray(data.starters)) return;
     const tiers = [entry.starters || [], entry.players || []];
-    const pids = [], pts = [];
-    let ok = true;
-    const unmatched = [];
-    data.starters.forEach(st => {
-      const pid = resolveManualPlayer(st.name, tiers);
-      if(!pid){ ok = false; unmatched.push(st.name); console.warn(`[Archive] manual-scores: could not match "${st.name}" for ${key} ${seasonLabel(year)} Wk ${week}`); return; }
-      pids.push(pid); pts.push(st.pts);
-    });
+    const resolved = data.starters.map(st => resolveManualPlayer(st.name, tiers));
+    // If a few names can't be matched, fill them from the API starters nobody else claimed
+    // (only when the counts line up exactly), so one odd name never drops a whole lineup.
+    const used = new Set(resolved.filter(Boolean));
+    const leftover = (entry.starters || []).filter(pid => pid && pid !== '0' && !used.has(pid));
+    const missingIdx = resolved.map((pid,i) => pid ? -1 : i).filter(i => i >= 0);
+    const unmatched = missingIdx.map(i => data.starters[i].name);
+    let viaPosition = false;
+    if(missingIdx.length && missingIdx.length === leftover.length){
+      missingIdx.forEach((i,j) => { resolved[i] = leftover[j]; });
+      viaPosition = true;
+    }
+    unmatched.forEach(n => console.warn(`[Archive] manual-scores: could not match "${n}" for ${key} ${seasonLabel(year)} Wk ${week}${viaPosition ? ' (filled from remaining Sleeper starter)' : ''}`));
     entry.custom_points = data.total;
     entry.points = data.total;
     entry._manual = true;
     entry._manualNote = data.note || null;
-    if(!ok){ entry._manualNote = `Could not match: ${unmatched.join(', ')} \u2014 player scores shown are Sleeper's; team total is verified.` + (data.note ? ' ' + data.note : ''); return; } // keep Sleeper's lineup, but the verified team total still applies
-    entry.starters = pids;
-    entry.starters_points = pts;
+    if(resolved.some(pid => !pid)){
+      entry._manualNote = `Could not match: ${unmatched.join(', ')} \u2014 player scores shown are Sleeper's; team total is verified.` + (data.note ? ' ' + data.note : '');
+      return; // keep Sleeper's lineup, but the verified team total still applies
+    }
+    entry.starters = resolved;
+    entry.starters_points = data.starters.map(st => st.pts);
     entry.players_points = {...(entry.players_points||{})};
-    pids.forEach((pid,i) => { entry.players_points[pid] = pts[i]; });
+    resolved.forEach((pid,i) => { entry.players_points[pid] = data.starters[i].pts; });
   });
 }
 
