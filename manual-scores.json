@@ -1991,6 +1991,669 @@
     ]
    },
    "_verified": true
+  },
+  "4": {
+   "karpmcol": {
+    "total": 395.7,
+    "starters": [
+     {
+      "slot": "PG",
+      "name": "D. Jenkins",
+      "pts": 52.2
+     },
+     {
+      "slot": "SG",
+      "name": "A. Reaves",
+      "pts": 37.6
+     },
+     {
+      "slot": "G",
+      "name": "V. Edgecombe",
+      "pts": 49.1
+     },
+     {
+      "slot": "SF",
+      "name": "F. Wagner",
+      "pts": 55.4
+     },
+     {
+      "slot": "PF",
+      "name": "D. Queen",
+      "pts": 27.0
+     },
+     {
+      "slot": "F",
+      "name": "D. Cardwell",
+      "pts": 20.2
+     },
+     {
+      "slot": "C",
+      "name": "D. Sharpe",
+      "pts": 41.3
+     },
+     {
+      "slot": "UTIL",
+      "name": "B. Hyland",
+      "pts": 47.1
+     },
+     {
+      "slot": "UTIL",
+      "name": "C. Gillespie",
+      "pts": 38.3
+     },
+     {
+      "slot": "UTIL",
+      "name": "D. Acuff Jr.",
+      "pts": 27.5
+     }
+    ]
+   },
+   "tlynn99": {
+    "total": 429.1,
+    "starters": [
+     {
+      "slot": "PG",
+      "name": "C. Cunningham",
+      "pts": 86.0
+     },
+     {
+      "slot": "SG",
+      "name": "B. Podziemski",
+      "pts": 41.9
+     },
+     {
+      "slot": "G",
+      "name": "D. Mitchell",
+      "pts": 42.5
+     },
+     {
+      "slot": "SF",
+      "name": "C. Flagg",
+      "pts": 74.5
+     },
+     {
+      "slot": "PF",
+      "name": "R. Barrett",
+      "pts": 54.3
+     },
+     {
+      "slot": "F",
+      "name": "Z. LaVine",
+      "pts": 41.6
+     },
+     {
+      "slot": "C",
+      "name": "R. Gobert",
+      "pts": 21.0
+     },
+     {
+      "slot": "UTIL",
+      "name": "C. Spencer",
+      "pts": 34.7
+     },
+     {
+      "slot": "UTIL",
+      "name": "A. Dybantsa",
+      "pts": 27.9
+     },
+     {
+      "slot": "UTIL",
+      "name": "M. McBride",
+      "pts": 4.7
+     }
+    ]
+   },
+   "KennethGoulet": {
+    "total": 419.3,
+    "starters": [
+     {
+      "slot": "PG",
+      "name": "T. Maxey",
+      "pts": 48.9
+     },
+     {
+      "slot": "SG",
+      "name": "J. Brown",
+      "pts": 35.9
+     },
+     {
+      "slot": "G",
+      "name": "L. Ball",
+      "pts": 50.6
+     },
+     {
+      "slot": "SF",
+      "name": "D. Vassell",
+      "pts": 22.7
+     },
+     {
+      "slot": "PF",
+      "name": "K. Johnson",
+      "pts": 28.2
+     },
+     {
+      "slot": "F",
+      "name": "B. Portis Jr.",
+      "pts": 21.3
+     },
+     {
+      "slot": "C",
+      "name": "V. Wembanyama",
+      "pts": 83.7
+     },
+     {
+      "slot": "UTIL",
+      "name": "I. Zubac",
+      "pts": 39.9
+     },
+     {
+      "slot": "UTIL",
+      "name": "D. Garland",
+      "pts": 40.8
+     },
+     {
+      "slot": "UTIL",
+      "name": "I. Quickley",
+      "pts": 47.3
+     }
+    ]
+   },
+   "Dfletch22": {
+    "total": 269.4,
+    "starters": [
+     {
+      "slot": "PG",
+      "name": "P. Pritchard",
+      "pts": 37.7
+     },
+     {
+      "slot": "SG",
+      "name": "N. Alexander-Walker",
+      "pts": 44.8
+     },
+     {
+      "slot": "G",
+      "name": "A. Thompson",
+      "pts": 61.7
+     },
+     {
+      "slot": "SF",
+      "name": "K. Murray",
+      "pts": 10.2
+     },
+     {
+      "slot": "PF",
+      "name": "M. Bridges",
+      "pts": 24.9
+     },
+     {
+      "slot": "F",
+      "name": "J. Battle",
+      "pts": 3.6
+     },
+     {
+      "slot": "C",
+      "name": "D. Clingan",
+      "pts": 41.7
+     },
+     {
+      "slot": "UTIL",
+      "name": "J. Embiid",
+      "pts": 0.0
+     },
+     {
+      "slot": "UTIL",
+      "name": "D. Peterson",
+      "pts": 40.3
+     },
+     {
+      "slot": "UTIL",
+      "name": "K. Ellis",
+      "pts": 4.5
+     }
+    ]
+   },
+   "kellykyl": {
+    "total": 373.3,
+    "starters": [
+     {
+      "slot": "PG",
+      "name": "D. Harper",
+      "pts": 56.2
+     },
+     {
+      "slot": "SG",
+      "name": "C. Coward",
+      "pts": 55.4
+     },
+     {
+      "slot": "G",
+      "name": "F. VanVleet",
+      "pts": 40.4
+     },
+     {
+      "slot": "SF",
+      "name": "T. Camara",
+      "pts": 34.5
+     },
+     {
+      "slot": "PF",
+      "name": "A. Caruso",
+      "pts": 33.4
+     },
+     {
+      "slot": "F",
+      "name": "Z. Risacher",
+      "pts": 43.7
+     },
+     {
+      "slot": "C",
+      "name": "J. Allen",
+      "pts": 38.3
+     },
+     {
+      "slot": "UTIL",
+      "name": "C. Boozer",
+      "pts": 42.1
+     },
+     {
+      "slot": "UTIL",
+      "name": "R. Rollins",
+      "pts": 0.0
+     },
+     {
+      "slot": "UTIL",
+      "name": "K. Wagler",
+      "pts": 29.3
+     }
+    ]
+   },
+   "bukkaabh": {
+    "total": 471.9,
+    "starters": [
+     {
+      "slot": "PG",
+      "name": "T. Herro",
+      "pts": 40.9
+     },
+     {
+      "slot": "SG",
+      "name": "D. Booker",
+      "pts": 47.9
+     },
+     {
+      "slot": "G",
+      "name": "D. Mitchell",
+      "pts": 46.4
+     },
+     {
+      "slot": "SF",
+      "name": "G. Allen",
+      "pts": 46.8
+     },
+     {
+      "slot": "PF",
+      "name": "J. Johnson",
+      "pts": 53.2
+     },
+     {
+      "slot": "F",
+      "name": "N. Powell",
+      "pts": 44.0
+     },
+     {
+      "slot": "C",
+      "name": "A. Sengun",
+      "pts": 49.7
+     },
+     {
+      "slot": "UTIL",
+      "name": "I. Hartenstein",
+      "pts": 42.2
+     },
+     {
+      "slot": "UTIL",
+      "name": "T. Young",
+      "pts": 58.4
+     },
+     {
+      "slot": "UTIL",
+      "name": "D. Sabonis",
+      "pts": 42.4
+     }
+    ]
+   },
+   "amol97": {
+    "total": 467.2,
+    "starters": [
+     {
+      "slot": "PG",
+      "name": "L. Doncic",
+      "pts": 73.1
+     },
+     {
+      "slot": "SG",
+      "name": "D. Daniels",
+      "pts": 40.7
+     },
+     {
+      "slot": "G",
+      "name": "J. Giddey",
+      "pts": 54.5
+     },
+     {
+      "slot": "SF",
+      "name": "J. Jaquez Jr.",
+      "pts": 41.5
+     },
+     {
+      "slot": "PF",
+      "name": "S. Mamukelashvili",
+      "pts": 45.6
+     },
+     {
+      "slot": "F",
+      "name": "A. Sarr",
+      "pts": 52.8
+     },
+     {
+      "slot": "C",
+      "name": "N. Reid",
+      "pts": 51.6
+     },
+     {
+      "slot": "UTIL",
+      "name": "J. McDaniels",
+      "pts": 40.0
+     },
+     {
+      "slot": "UTIL",
+      "name": "S. Castle",
+      "pts": 51.5
+     },
+     {
+      "slot": "UTIL",
+      "name": "B. Miller",
+      "pts": 15.9
+     }
+    ]
+   },
+   "CarlCanary": {
+    "total": 397.4,
+    "starters": [
+     {
+      "slot": "PG",
+      "name": "T. Jerome",
+      "pts": 33.9
+     },
+     {
+      "slot": "SG",
+      "name": "J. Green",
+      "pts": 17.4
+     },
+     {
+      "slot": "G",
+      "name": "T. Eason",
+      "pts": 35.4
+     },
+     {
+      "slot": "SF",
+      "name": "S. Barnes",
+      "pts": 57.8
+     },
+     {
+      "slot": "PF",
+      "name": "A. Davis",
+      "pts": 64.1
+     },
+     {
+      "slot": "F",
+      "name": "J. Smith",
+      "pts": 39.4
+     },
+     {
+      "slot": "C",
+      "name": "K. Towns",
+      "pts": 51.7
+     },
+     {
+      "slot": "UTIL",
+      "name": "I. Jackson",
+      "pts": 29.9
+     },
+     {
+      "slot": "UTIL",
+      "name": "B. Coulibaly",
+      "pts": 20.9
+     },
+     {
+      "slot": "UTIL",
+      "name": "B. Lopez",
+      "pts": 46.9
+     }
+    ]
+   },
+   "boonefisher": {
+    "total": 447.7,
+    "starters": [
+     {
+      "slot": "PG",
+      "name": "S. Gilgeous-Alexander",
+      "pts": 55.3
+     },
+     {
+      "slot": "SG",
+      "name": "J. Hart",
+      "pts": 15.0
+     },
+     {
+      "slot": "G",
+      "name": "J. Murray",
+      "pts": 53.9
+     },
+     {
+      "slot": "SF",
+      "name": "K. Durant",
+      "pts": 46.9
+     },
+     {
+      "slot": "PF",
+      "name": "G. Antetokounmpo",
+      "pts": 72.3
+     },
+     {
+      "slot": "F",
+      "name": "S. Bey",
+      "pts": 48.0
+     },
+     {
+      "slot": "C",
+      "name": "P. Siakam",
+      "pts": 60.3
+     },
+     {
+      "slot": "UTIL",
+      "name": "O. Anunoby",
+      "pts": 40.3
+     },
+     {
+      "slot": "UTIL",
+      "name": "P. Washington",
+      "pts": 20.0
+     },
+     {
+      "slot": "UTIL",
+      "name": "M. Turner",
+      "pts": 35.7
+     }
+    ]
+   },
+   "JohnCarey": {
+    "total": 402.8,
+    "starters": [
+     {
+      "slot": "PG",
+      "name": "A. Black",
+      "pts": 50.9
+     },
+     {
+      "slot": "SG",
+      "name": "D. White",
+      "pts": 45.2
+     },
+     {
+      "slot": "G",
+      "name": "J. Fears",
+      "pts": 32.8
+     },
+     {
+      "slot": "SF",
+      "name": "A. Bailey",
+      "pts": 46.9
+     },
+     {
+      "slot": "PF",
+      "name": "Y. Lendeborg",
+      "pts": 40.4
+     },
+     {
+      "slot": "F",
+      "name": "D. Hunter",
+      "pts": 39.0
+     },
+     {
+      "slot": "C",
+      "name": "B. Adebayo",
+      "pts": 41.6
+     },
+     {
+      "slot": "UTIL",
+      "name": "C. Braun",
+      "pts": 42.4
+     },
+     {
+      "slot": "UTIL",
+      "name": "K. Kuzma",
+      "pts": 23.7
+     },
+     {
+      "slot": "UTIL",
+      "name": "W. Kessler",
+      "pts": 39.9
+     }
+    ]
+   },
+   "Goodmjim": {
+    "total": 419.7,
+    "starters": [
+     {
+      "slot": "PG",
+      "name": "J. Harden",
+      "pts": 46.9
+     },
+     {
+      "slot": "SG",
+      "name": "D. Avdija",
+      "pts": 55.6
+     },
+     {
+      "slot": "G",
+      "name": "J. Brunson",
+      "pts": 43.6
+     },
+     {
+      "slot": "SF",
+      "name": "D. Bane",
+      "pts": 37.1
+     },
+     {
+      "slot": "PF",
+      "name": "K. Oubre Jr.",
+      "pts": 37.7
+     },
+     {
+      "slot": "F",
+      "name": "J. Tatum",
+      "pts": 49.4
+     },
+     {
+      "slot": "C",
+      "name": "J. Poeltl",
+      "pts": 41.4
+     },
+     {
+      "slot": "UTIL",
+      "name": "N. Queta",
+      "pts": 38.6
+     },
+     {
+      "slot": "UTIL",
+      "name": "O. Okongwu",
+      "pts": 36.7
+     },
+     {
+      "slot": "UTIL",
+      "name": "M. Buzelis",
+      "pts": 32.7
+     }
+    ]
+   },
+   "DHalp": {
+    "total": 286.1,
+    "starters": [
+     {
+      "slot": "PG",
+      "name": "J. Shead",
+      "pts": 45.1
+     },
+     {
+      "slot": "SG",
+      "name": "K. Irving",
+      "pts": 42.5
+     },
+     {
+      "slot": "G",
+      "name": "D. Lillard",
+      "pts": 39.4
+     },
+     {
+      "slot": "SF",
+      "name": "Z. Williams",
+      "pts": 17.9
+     },
+     {
+      "slot": "PF",
+      "name": "K. Matkovic",
+      "pts": 13.6
+     },
+     {
+      "slot": "F",
+      "name": "P. George",
+      "pts": 28.9
+     },
+     {
+      "slot": "C",
+      "name": "N. Jokic",
+      "pts": 56.1
+     },
+     {
+      "slot": "UTIL",
+      "name": "A. Drummond",
+      "pts": 8.6
+     },
+     {
+      "slot": "UTIL",
+      "name": "K. Dunn",
+      "pts": 14.1
+     },
+     {
+      "slot": "UTIL",
+      "name": "N. Marshall",
+      "pts": 19.9
+     }
+    ]
+   },
+   "_verified": true
   }
  }
 }
